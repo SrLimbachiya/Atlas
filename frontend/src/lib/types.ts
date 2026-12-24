@@ -83,6 +83,11 @@ export interface ProcessJobRecord {
   completedAt?: string | null;
 }
 
+export interface ActiveJobsResponse {
+  runningCount: number;
+  jobs: ProcessJobRecord[];
+}
+
 export interface TaskModelConfig {
   taskType: 'chat' | 'embedding' | 'retrieval' | 'reranker' | 'vision';
   provider: string;
@@ -154,12 +159,28 @@ export interface ModelRoutingResponse {
   defaultUrls?: Record<string, string>;
 }
 
+export interface FetchedProviderModel {
+  id: string;
+  label?: string;
+  dimensions?: number;
+}
+
+export interface FetchProviderModelsResponse {
+  success: boolean;
+  provider: string;
+  models: FetchedProviderModel[];
+  message?: string;
+  error?: string;
+  latencyMs?: number;
+}
+
 export interface LocalModelRecord {
   id: string;
   hfRepo: string;
   taskType: 'embedding' | 'reranker';
   tier: string;
   approxSize: string;
+  minRamGb?: number;
   dimensions: number;
   languages: string;
   description: string;
@@ -172,8 +193,47 @@ export interface LocalModelRecord {
   isActive: boolean;
 }
 
+export interface LocalSystemProfile {
+  totalRamGb: number;
+  availableRamGb: number;
+  freeDiskGb: number;
+  cpuCores: number;
+  accelerator: string;
+  platformLabel: string;
+  recommendedPresetId: string;
+  defaultPresetId: string;
+}
+
+export interface LocalModelPreset {
+  id: string;
+  name: string;
+  badge: string;
+  isDefault: boolean;
+  minRamGb: number;
+  approxTotalSize: string;
+  languages: string;
+  embeddingModel: string;
+  embeddingDimensions: number;
+  rerankerModel: string;
+  description: string;
+  embeddingStatus: 'not_downloaded' | 'downloading' | 'downloaded' | 'error';
+  rerankerStatus: 'not_downloaded' | 'downloading' | 'downloaded' | 'error';
+  bothDownloaded: boolean;
+  anyDownloading: boolean;
+  isActivePair: boolean;
+  fitsSystem: boolean;
+  isRecommendedForSystem: boolean;
+}
+
 export interface LocalModelsResponse {
   modelsDir: string;
+  systemProfile?: LocalSystemProfile;
+  defaultPair?: {
+    embedding: string;
+    embeddingDimensions: number;
+    reranker: string;
+  };
+  presets?: LocalModelPreset[];
   models: LocalModelRecord[];
 }
 
@@ -182,6 +242,7 @@ export interface AvailableChatModelsResponse {
   providerLabel: string;
   defaultModel: string;
   models: string[];
+  lastFetchedAt?: string | null;
 }
 
 export type AnalyticsWindow = '24h' | '7d' | '30d' | 'all';
@@ -374,6 +435,12 @@ export interface ConversationDetail {
 
 export type QueryMode = 'mix' | 'hybrid' | 'local' | 'global' | 'naive' | 'vlm' | 'vector';
 
+export interface MessageStatusStep {
+  stage: string;
+  label: string;
+  detail?: string;
+}
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -383,6 +450,8 @@ export interface Message {
   visionInputImages?: VisionInputImage[];
   metadata?: MessageMetadata;
   isStreaming?: boolean;
+  statusStep?: MessageStatusStep;
+  statusHistory?: MessageStatusStep[];
   error?: string;
   createdAt: string;
 }
@@ -611,6 +680,9 @@ export interface IngestResponse {
   filesProcessed: number;
   chunksCreated: number;
   errors: string[];
+  jobId?: string;
+  status?: string;
+  queued?: boolean;
 }
 
 export interface EnhancedIngestRequest {
@@ -621,7 +693,7 @@ export interface EnhancedIngestRequest {
   chunkSize?: number;
   chunkOverlap?: number;
   embeddingProvider?: string;
-  useRagAnything: boolean;
+  useAtlas: boolean;
   extractKnowledgeGraph: boolean;
   forceMultimodalReprocess: boolean;
   recursive: boolean;
@@ -636,6 +708,9 @@ export interface EnhancedIngestResponse {
   errors: string[];
   processingTime: number;
   documents: DocumentProcessingResult[];
+  jobId?: string;
+  status?: string;
+  queued?: boolean;
 }
 
 export interface DocumentProcessingResult {
@@ -706,6 +781,7 @@ export const MODEL_OPTIONS = {
     { value: 'cross-encoder/stsb-distilroberta-base', label: 'STS-B DistilRoBERTa' },
   ],
   parser: [
+    { value: 'omni', label: 'Atlas Omni-Parse (Universal · PDF, Scans, Screenshots, Plans, Equations, Office)' },
     { value: 'mineru', label: 'MinerU (PDF / Layout / Equations)' },
     { value: 'docling', label: 'Docling (Office / PDF / Tables)' },
     { value: 'paddleocr', label: 'PaddleOCR (Scanned / Images)' },
@@ -718,10 +794,11 @@ export const MODEL_OPTIONS = {
 };
 
 export const ACCEPTED_FILE_EXTENSIONS = [
-  '.pdf', '.txt', '.md', '.csv', '.json', '.yaml', '.yml',
-  '.py', '.js', '.ts', '.jsx', '.tsx',
+  '.pdf', '.txt', '.md', '.rst', '.log', '.csv', '.tsv', '.json', '.yaml', '.yml', '.toml',
+  '.html', '.htm', '.xml', '.svg',
+  '.py', '.js', '.ts', '.jsx', '.tsx', '.go', '.rs', '.java', '.c', '.cpp', '.sql', '.sh', '.css',
   '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx',
-  '.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif', '.gif', '.webp',
+  '.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif', '.gif', '.webp', '.heic',
   '.mp3', '.wav', '.flac', '.m4a', '.ogg', '.wma', '.aac', '.opus',
   '.mp4', '.mov', '.webm', '.avi', '.mkv', '.flv', '.wmv', '.m4v',
 ];

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import platform
 import re
 import shutil
 import threading
@@ -26,78 +27,102 @@ import telemetry
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-base"
+DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 768
+DEFAULT_LOCAL_RERANKER_MODEL = "jinaai/jina-reranker-v2-base-multilingual"
+
+# System-tier presets so users can choose the best stack for their laptop/server hardware.
+# Default suggested stack is Balanced Multilingual (E5-base 768d + Jina Reranker v2 Multilingual).
+LOCAL_MODEL_PRESETS: List[Dict[str, Any]] = [
+    {
+        "id": "balanced_multilingual",
+        "name": "Balanced Multilingual",
+        "badge": "Default Recommended",
+        "isDefault": True,
+        "minRamGb": 8,
+        "approxTotalSize": "~1.67 GB",
+        "languages": "100+ Languages (Hindi, Gujarati, Bengali, Assamese, English & Global)",
+        "embeddingModel": "intfloat/multilingual-e5-base",
+        "embeddingDimensions": 768,
+        "rerankerModel": "jinaai/jina-reranker-v2-base-multilingual",
+        "description": "Best everyday balance of accuracy, speed, and memory across all world languages & cross-lingual RAG.",
+    },
+    {
+        "id": "compact_multilingual",
+        "name": "Compact Multilingual",
+        "badge": "Low RAM / Fast Laptop",
+        "isDefault": False,
+        "minRamGb": 4,
+        "approxTotalSize": "~1.03 GB",
+        "languages": "100+ Languages (Indic & Global)",
+        "embeddingModel": "intfloat/multilingual-e5-small",
+        "embeddingDimensions": 384,
+        "rerankerModel": "jinaai/jina-reranker-v2-base-multilingual",
+        "description": "Lighter 384d multilingual embeddings for 8 GB laptops or older CPUs while keeping 100+ language support.",
+    },
+    {
+        "id": "flagship_multilingual",
+        "name": "Flagship Multilingual (8K Context)",
+        "badge": "Max Accuracy · 16–32 GB+ RAM",
+        "isDefault": False,
+        "minRamGb": 16,
+        "approxTotalSize": "~4.54 GB",
+        "languages": "100+ Languages (Indic & Global)",
+        "embeddingModel": "BAAI/bge-m3",
+        "embeddingDimensions": 1024,
+        "rerankerModel": "BAAI/bge-reranker-v2-m3",
+        "description": "Maximum open-weights accuracy with 8,192-token long-context retrieval. Ideal for Apple Silicon 16–32 GB+ or GPU workstations.",
+    },
+    {
+        "id": "english_specialist",
+        "name": "English-Only Specialist",
+        "badge": "English Only · Fast",
+        "isDefault": False,
+        "minRamGb": 8,
+        "approxTotalSize": "~572 MB",
+        "languages": "English Only",
+        "embeddingModel": "BAAI/bge-base-en-v1.5",
+        "embeddingDimensions": 768,
+        "rerankerModel": "cross-encoder/ms-marco-MiniLM-L-12-v2",
+        "description": "Fast, high-precision English-only stack if you never ingest Hindi, Gujarati, Bengali, Assamese, or other scripts.",
+    },
+]
+
 # Curated benchmark-backed local models across speed vs accuracy tiers
 LOCAL_MODEL_CATALOG: List[Dict[str, Any]] = [
     # ─── Local Embedding Models ──────────────────────────────────────────
     {
-        "id": "all-MiniLM-L6-v2",
-        "hfRepo": "sentence-transformers/all-MiniLM-L6-v2",
+        "id": "intfloat/multilingual-e5-base",
+        "hfRepo": "intfloat/multilingual-e5-base",
         "taskType": "embedding",
-        "tier": "Fast Starter",
-        "approxSize": "~90 MB",
-        "dimensions": 384,
-        "languages": "English",
-        "description": "Ultra-fast CPU starter default. Great for instant ingestion on low-RAM laptops.",
-    },
-    {
-        "id": "BAAI/bge-small-en-v1.5",
-        "hfRepo": "BAAI/bge-small-en-v1.5",
-        "taskType": "embedding",
-        "tier": "Recommended",
-        "approxSize": "~133 MB",
-        "dimensions": 384,
-        "languages": "English",
-        "description": "Best speed-to-accuracy sweet spot for English RAG while staying very lightweight.",
-    },
-    {
-        "id": "BAAI/bge-base-en-v1.5",
-        "hfRepo": "BAAI/bge-base-en-v1.5",
-        "taskType": "embedding",
-        "tier": "High Accuracy",
-        "approxSize": "~438 MB",
+        "tier": "Default Recommended",
+        "approxSize": "~1.11 GB",
+        "minRamGb": 8,
         "dimensions": 768,
-        "languages": "English",
-        "description": "Strong semantic precision for technical docs, policies, and enterprise search.",
-    },
-    {
-        "id": "Snowflake/snowflake-arctic-embed-m-v1.5",
-        "hfRepo": "Snowflake/snowflake-arctic-embed-m-v1.5",
-        "taskType": "embedding",
-        "tier": "High Accuracy",
-        "approxSize": "~436 MB",
-        "dimensions": 768,
-        "languages": "English",
-        "description": "Top MTEB retrieval specialist optimized specifically for enterprise RAG precision.",
-    },
-    {
-        "id": "BAAI/bge-large-en-v1.5",
-        "hfRepo": "BAAI/bge-large-en-v1.5",
-        "taskType": "embedding",
-        "tier": "Top English",
-        "approxSize": "~1.34 GB",
-        "dimensions": 1024,
-        "languages": "English",
-        "description": "Flagship English retrieval accuracy for dense financial, legal, and research corpora.",
+        "languages": "100+ Languages",
+        "description": "Default recommended multilingual model — balanced accuracy & speed for Hindi, Gujarati, Bengali, Assamese, English & 100+ languages.",
     },
     {
         "id": "intfloat/multilingual-e5-small",
         "hfRepo": "intfloat/multilingual-e5-small",
         "taskType": "embedding",
-        "tier": "Fast Multilingual",
+        "tier": "Compact Multilingual",
         "approxSize": "~470 MB",
+        "minRamGb": 4,
         "dimensions": 384,
         "languages": "100+ Languages",
-        "description": "Lightweight multilingual model covering Hindi, Gujarati, Bengali, Assamese, English & 100+ languages with automatic query/passage prefixes.",
+        "description": "Lightweight 384d multilingual model covering Hindi, Gujarati, Bengali, Assamese, English & 100+ languages on low-RAM machines.",
     },
     {
-        "id": "intfloat/multilingual-e5-base",
-        "hfRepo": "intfloat/multilingual-e5-base",
+        "id": "BAAI/bge-m3",
+        "hfRepo": "BAAI/bge-m3",
         "taskType": "embedding",
-        "tier": "Recommended Multilingual",
-        "approxSize": "~1.11 GB",
-        "dimensions": 768,
+        "tier": "Flagship Multilingual",
+        "approxSize": "~2.27 GB",
+        "minRamGb": 16,
+        "dimensions": 1024,
         "languages": "100+ Languages",
-        "description": "Balanced cross-lingual accuracy for Indic (Hindi, Gujarati, Bengali, Assamese), English, Arabic & CJK documents.",
+        "description": "SOTA open-weights multilingual & cross-lingual RAG model (8,192 tokens) — ideal on 16–32 GB+ RAM or GPU systems.",
     },
     {
         "id": "intfloat/multilingual-e5-large",
@@ -105,40 +130,88 @@ LOCAL_MODEL_CATALOG: List[Dict[str, Any]] = [
         "taskType": "embedding",
         "tier": "Top Multilingual",
         "approxSize": "~2.24 GB",
+        "minRamGb": 16,
         "dimensions": 1024,
         "languages": "100+ Languages",
-        "description": "High-precision multilingual & cross-lingual embedding model strong on Indic scripts and mixed-language search.",
+        "description": "High-precision 1024d multilingual & cross-lingual embedding model strong on Indic scripts and mixed-language search.",
     },
     {
-        "id": "BAAI/bge-m3",
-        "hfRepo": "BAAI/bge-m3",
+        "id": "BAAI/bge-base-en-v1.5",
+        "hfRepo": "BAAI/bge-base-en-v1.5",
         "taskType": "embedding",
-        "tier": "Best Multilingual",
-        "approxSize": "~2.27 GB",
+        "tier": "High Accuracy EN",
+        "approxSize": "~438 MB",
+        "minRamGb": 8,
+        "dimensions": 768,
+        "languages": "English",
+        "description": "Strong English-only semantic precision for technical docs, policies, and enterprise search.",
+    },
+    {
+        "id": "Snowflake/snowflake-arctic-embed-m-v1.5",
+        "hfRepo": "Snowflake/snowflake-arctic-embed-m-v1.5",
+        "taskType": "embedding",
+        "tier": "High Accuracy EN",
+        "approxSize": "~436 MB",
+        "minRamGb": 8,
+        "dimensions": 768,
+        "languages": "English",
+        "description": "Top English-only MTEB retrieval specialist optimized specifically for enterprise RAG precision.",
+    },
+    {
+        "id": "BAAI/bge-large-en-v1.5",
+        "hfRepo": "BAAI/bge-large-en-v1.5",
+        "taskType": "embedding",
+        "tier": "Top English",
+        "approxSize": "~1.34 GB",
+        "minRamGb": 16,
         "dimensions": 1024,
-        "languages": "100+ Languages",
-        "description": "SOTA open-weights multilingual & cross-lingual RAG model (8,192 tokens) — excels on Hindi, Gujarati, Bengali, Assamese, English & 100+ languages.",
+        "languages": "English",
+        "description": "Flagship English-only retrieval accuracy for dense financial, legal, and research corpora.",
+    },
+    {
+        "id": "BAAI/bge-small-en-v1.5",
+        "hfRepo": "BAAI/bge-small-en-v1.5",
+        "taskType": "embedding",
+        "tier": "Fast English",
+        "approxSize": "~133 MB",
+        "minRamGb": 4,
+        "dimensions": 384,
+        "languages": "English",
+        "description": "Lightweight English-only model for fast CPU indexing.",
+    },
+    {
+        "id": "all-MiniLM-L6-v2",
+        "hfRepo": "sentence-transformers/all-MiniLM-L6-v2",
+        "taskType": "embedding",
+        "tier": "Minimal Starter",
+        "approxSize": "~90 MB",
+        "minRamGb": 4,
+        "dimensions": 384,
+        "languages": "English",
+        "description": "Ultra-lightweight English-only starter model for very low-RAM machines.",
     },
     # ─── Local Re-arranger (Reranker) Models ─────────────────────────────
     {
-        "id": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        "hfRepo": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        "id": "jinaai/jina-reranker-v2-base-multilingual",
+        "hfRepo": "jinaai/jina-reranker-v2-base-multilingual",
         "taskType": "reranker",
-        "tier": "Fast Starter",
-        "approxSize": "~90 MB",
+        "tier": "Default Recommended",
+        "approxSize": "~560 MB",
+        "minRamGb": 8,
         "dimensions": 0,
-        "languages": "English",
-        "description": "Fastest CPU cross-encoder default. Low latency for real-time interactive chat.",
+        "languages": "100+ Languages",
+        "description": "Default recommended multilingual reranker (278M) — fast & accurate for Hindi, Gujarati, Bengali, Assamese, English & 100+ languages.",
     },
     {
-        "id": "cross-encoder/ms-marco-MiniLM-L-12-v2",
-        "hfRepo": "cross-encoder/ms-marco-MiniLM-L-12-v2",
+        "id": "BAAI/bge-reranker-v2-m3",
+        "hfRepo": "BAAI/bge-reranker-v2-m3",
         "taskType": "reranker",
-        "tier": "Recommended",
-        "approxSize": "~134 MB",
+        "tier": "Flagship Multilingual",
+        "approxSize": "~2.27 GB",
+        "minRamGb": 16,
         "dimensions": 0,
-        "languages": "English",
-        "description": "Deeper 12-layer cross-encoder — noticeable English accuracy jump with minimal latency cost.",
+        "languages": "100+ Languages",
+        "description": "SOTA open-weights multilingual & cross-lingual reranker (8,192 tokens) for 16–32 GB+ RAM or GPU systems.",
     },
     {
         "id": "BAAI/bge-reranker-base",
@@ -146,6 +219,7 @@ LOCAL_MODEL_CATALOG: List[Dict[str, Any]] = [
         "taskType": "reranker",
         "tier": "High Accuracy",
         "approxSize": "~1.11 GB",
+        "minRamGb": 8,
         "dimensions": 0,
         "languages": "EN / ZH",
         "description": "Strong neural reranker for English & Chinese enterprise documents.",
@@ -156,29 +230,32 @@ LOCAL_MODEL_CATALOG: List[Dict[str, Any]] = [
         "taskType": "reranker",
         "tier": "Top Accuracy",
         "approxSize": "~2.24 GB",
+        "minRamGb": 16,
         "dimensions": 0,
         "languages": "EN / ZH",
         "description": "High-precision large reranker for maximum English/Chinese retrieval accuracy.",
     },
     {
-        "id": "jinaai/jina-reranker-v2-base-multilingual",
-        "hfRepo": "jinaai/jina-reranker-v2-base-multilingual",
+        "id": "cross-encoder/ms-marco-MiniLM-L-12-v2",
+        "hfRepo": "cross-encoder/ms-marco-MiniLM-L-12-v2",
         "taskType": "reranker",
-        "tier": "Fast Multilingual",
-        "approxSize": "~560 MB",
+        "tier": "Fast English",
+        "approxSize": "~134 MB",
+        "minRamGb": 4,
         "dimensions": 0,
-        "languages": "100+ Languages",
-        "description": "Fast 278M multilingual reranker supporting Hindi, Gujarati, Bengali, Assamese, English & 100+ languages.",
+        "languages": "English",
+        "description": "Fast 12-layer English-only cross-encoder with low CPU latency.",
     },
     {
-        "id": "BAAI/bge-reranker-v2-m3",
-        "hfRepo": "BAAI/bge-reranker-v2-m3",
+        "id": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+        "hfRepo": "cross-encoder/ms-marco-MiniLM-L-6-v2",
         "taskType": "reranker",
-        "tier": "Best Multilingual",
-        "approxSize": "~2.27 GB",
+        "tier": "Minimal Starter",
+        "approxSize": "~90 MB",
+        "minRamGb": 4,
         "dimensions": 0,
-        "languages": "100+ Languages",
-        "description": "SOTA open-weights multilingual & cross-lingual reranker (8,192 tokens) — ideal pair with BAAI/bge-m3 for Indic & global languages.",
+        "languages": "English",
+        "description": "Ultra-lightweight English-only CPU cross-encoder.",
     },
 ]
 
@@ -266,6 +343,22 @@ def resolve_local_model_source(model_id: str) -> str:
     if _has_model_weights(in_dir):
         return str(in_dir)
     return model_id
+
+
+def require_downloaded_local_model(model_id: str, task_type: str = "embedding") -> str:
+    """
+    Strictly enforce zero automatic HuggingFace downloads.
+    Returns the local source path if already downloaded on disk, or raises a clear error
+    telling the admin to download it explicitly in Settings -> Local Model Manager.
+    """
+    loc_path, _, _ = inspect_model_location(model_id)
+    if loc_path is None:
+        raise RuntimeError(
+            f"Local {task_type} model '{model_id}' is not downloaded yet. "
+            f"Open Settings -> Model Router -> Local Model Manager to download it "
+            f"(Atlas never downloads models automatically)."
+        )
+    return resolve_local_model_source(model_id)
 
 
 def _discover_custom_in_folder_models() -> List[Dict[str, Any]]:
@@ -373,6 +466,90 @@ def list_local_models(
     return out
 
 
+def get_system_profile() -> Dict[str, Any]:
+    """Detect host RAM, free disk, CPU cores, and accelerator to guide local model selection."""
+    total_ram_gb = 8.0
+    avail_ram_gb = 4.0
+    free_disk_gb = 20.0
+    cpu_cores = os.cpu_count() or 4
+
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        total_ram_gb = round(vm.total / (1024 ** 3), 1)
+        avail_ram_gb = round(vm.available / (1024 ** 3), 1)
+        du = psutil.disk_usage(str(models_root_dir()))
+        free_disk_gb = round(du.free / (1024 ** 3), 1)
+    except Exception:
+        try:
+            du = shutil.disk_usage(str(models_root_dir()))
+            free_disk_gb = round(du.free / (1024 ** 3), 1)
+        except Exception:
+            pass
+
+    sys_name = platform.system()
+    machine = platform.machine().lower()
+    if sys_name == "Darwin" and machine in ("arm64", "aarch64"):
+        accelerator = "Apple Silicon (MPS)"
+    elif shutil.which("nvidia-smi"):
+        accelerator = "NVIDIA GPU (CUDA)"
+    else:
+        accelerator = f"CPU ({machine or 'x86_64'})"
+
+    # Always suggest balanced_multilingual as the default stack for >=8 GB RAM;
+    # fall back to compact_multilingual on very tight <8 GB systems.
+    recommended_preset = "compact_multilingual" if total_ram_gb < 7.5 else "balanced_multilingual"
+
+    return {
+        "totalRamGb": total_ram_gb,
+        "availableRamGb": avail_ram_gb,
+        "freeDiskGb": free_disk_gb,
+        "cpuCores": cpu_cores,
+        "accelerator": accelerator,
+        "platformLabel": f"{sys_name} {machine}",
+        "recommendedPresetId": recommended_preset,
+        "defaultPresetId": "balanced_multilingual",
+    }
+
+
+def list_local_model_presets(
+    models: List[Dict[str, Any]],
+    system_profile: Dict[str, Any],
+    active_embedding_provider: str = "",
+    active_embedding_model: str = "",
+    active_reranker_provider: str = "",
+    active_reranker_model: str = "",
+) -> List[Dict[str, Any]]:
+    """Enrich system-tier presets with live download & active status plus hardware fit."""
+    by_id = {m["id"]: m for m in models}
+    total_ram = float(system_profile.get("totalRamGb", 8.0))
+    out: List[Dict[str, Any]] = []
+    for p in LOCAL_MODEL_PRESETS:
+        emb = by_id.get(p["embeddingModel"])
+        rr = by_id.get(p["rerankerModel"])
+        emb_status = emb["status"] if emb else "not_downloaded"
+        rr_status = rr["status"] if rr else "not_downloaded"
+        is_active_pair = (
+            active_embedding_provider == "local"
+            and active_embedding_model == p["embeddingModel"]
+            and active_reranker_provider == "local"
+            and active_reranker_model == p["rerankerModel"]
+        )
+        out.append(
+            {
+                **p,
+                "embeddingStatus": emb_status,
+                "rerankerStatus": rr_status,
+                "bothDownloaded": emb_status == "downloaded" and rr_status == "downloaded",
+                "anyDownloading": emb_status == "downloading" or rr_status == "downloading",
+                "isActivePair": is_active_pair,
+                "fitsSystem": total_ram >= float(p.get("minRamGb", 4)) - 0.5,
+                "isRecommendedForSystem": p["id"] == system_profile.get("recommendedPresetId"),
+            }
+        )
+    return out
+
+
 def start_model_download(model_id: str, task_type: str = "embedding", username: str = "admin") -> Dict[str, Any]:
     """Kick off a background download of a local HuggingFace model into backend/data/models/."""
     clean_id = (model_id or "").strip()
@@ -420,28 +597,53 @@ def start_model_download(model_id: str, task_type: str = "embedding", username: 
                 fn = s.rfilename
                 if fn.startswith(".") or fn.endswith((".h5", ".msgpack", ".ot", ".tflite")):
                     continue
-                if has_safetensors and fn.endswith("pytorch_model.bin"):
+                if has_safetensors and (fn.endswith("pytorch_model.bin") or fn.startswith("onnx/") or fn.endswith(".onnx")):
                     continue
                 files_to_fetch.append(s)
 
             total_bytes = sum(int(getattr(s, "size", 0) or 0) for s in files_to_fetch) or len(files_to_fetch)
-            done_bytes = 0
+            total_mb = round(total_bytes / (1024 * 1024), 1)
+            stop_monitor = threading.Event()
+            current_file_label = [""]
 
-            for idx, s in enumerate(files_to_fetch, 1):
-                fn = s.rfilename
-                f_size = int(getattr(s, "size", 0) or 0)
-                pct = min(95.0, max(8.0, (done_bytes / max(total_bytes, 1)) * 90.0 + 5.0))
-                msg = f"Downloading {fn} ({idx}/{len(files_to_fetch)})..."
-                with _lock:
-                    _download_states[clean_id].update({"progress": pct, "message": msg})
-                telemetry.update_job(job["id"], progress=pct, processed_items=int(pct), message=msg)
+            def _progress_monitor():
+                """Sample actual bytes written inside target_dir (including .incomplete) for smooth live progress."""
+                while not stop_monitor.wait(0.6):
+                    if total_bytes <= 1024:
+                        continue
+                    cur_bytes = _dir_size_bytes(target_dir)
+                    cur_mb = round(cur_bytes / (1024 * 1024), 1)
+                    pct = min(98.0, max(5.0, (cur_bytes / total_bytes) * 93.0 + 5.0))
+                    fn_lbl = current_file_label[0] or "weights"
+                    msg = f"Downloading {fn_lbl} · {cur_mb} / {total_mb} MB"
+                    with _lock:
+                        if clean_id in _download_states and _download_states[clean_id].get("status") == "downloading":
+                            _download_states[clean_id].update({"progress": round(pct, 1), "message": msg})
+                    telemetry.update_job(job["id"], progress=round(pct, 1), processed_items=int(pct), message=msg)
 
-                hf_hub_download(
-                    repo_id=repo_id,
-                    filename=fn,
-                    local_dir=str(target_dir),
-                )
-                done_bytes += f_size or 1
+            mon_thread = threading.Thread(target=_progress_monitor, daemon=True)
+            mon_thread.start()
+
+            try:
+                for idx, s in enumerate(files_to_fetch, 1):
+                    fn = s.rfilename
+                    current_file_label[0] = f"{fn} ({idx}/{len(files_to_fetch)})"
+                    cur_bytes = _dir_size_bytes(target_dir)
+                    cur_mb = round(cur_bytes / (1024 * 1024), 1)
+                    pct = min(98.0, max(6.0, (cur_bytes / max(total_bytes, 1)) * 93.0 + 5.0))
+                    msg = f"Downloading {fn} ({idx}/{len(files_to_fetch)}) · {cur_mb} / {total_mb} MB"
+                    with _lock:
+                        _download_states[clean_id].update({"progress": round(pct, 1), "message": msg})
+                    telemetry.update_job(job["id"], progress=round(pct, 1), processed_items=int(pct), message=msg)
+
+                    hf_hub_download(
+                        repo_id=repo_id,
+                        filename=fn,
+                        local_dir=str(target_dir),
+                    )
+            finally:
+                stop_monitor.set()
+                mon_thread.join(timeout=1.0)
 
             size_mb = round(_dir_size_bytes(target_dir) / (1024 * 1024), 1)
             with _lock:
@@ -511,4 +713,23 @@ def delete_local_model(model_id: str) -> Dict[str, Any]:
         "deleted": deleted_any,
         "modelId": clean_id,
         "freedMb": round(freed_bytes / (1024 * 1024), 1),
+    }
+
+
+def delete_all_local_models() -> Dict[str, Any]:
+    """Delete all downloaded Atlas catalog + BYOM local models to reclaim disk space."""
+    models = list_local_models()
+    deleted_ids: List[str] = []
+    total_freed = 0.0
+    for m in models:
+        if m["status"] == "downloaded":
+            res = delete_local_model(m["id"])
+            if res.get("deleted"):
+                deleted_ids.append(m["id"])
+                total_freed += float(res.get("freedMb", 0.0))
+    return {
+        "success": True,
+        "deletedCount": len(deleted_ids),
+        "deletedIds": deleted_ids,
+        "freedMb": round(total_freed, 1),
     }

@@ -4,7 +4,13 @@
 
 @layer base {
   :root {
-    /* Celestial Alabaster & Atlas Cobalt (Light Mode) */
+    /* Typography CSS variables (live-customizable via Appearance Studio) */
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --atlas-font-size: 16px;
+
+    /* Celestial Alabaster & Atlas Cobalt (Light Mode Default) */
     --background: 220 33% 98.5%;
     --foreground: 224 44% 11%;
     --sidebar: 220 27% 95.8%;
@@ -56,6 +62,10 @@
     @apply border-border;
   }
 
+  html {
+    font-size: var(--atlas-font-size, 16px);
+  }
+
   html,
   body,
   #root {
@@ -64,9 +74,38 @@
   }
 
   body {
-    @apply bg-background text-foreground font-sans antialiased selection:bg-primary/15 selection:text-primary;
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: none;
+  }
+
+  /* Accent-aware text selection — darker shade of active accent with guaranteed contrast */
+  ::selection {
+    background-color: color-mix(in srgb, hsl(var(--primary)) 24%, transparent);
+    color: color-mix(in srgb, hsl(var(--primary)) 58%, #000000);
+  }
+
+  .dark ::selection {
+    background-color: color-mix(in srgb, hsl(var(--primary)) 42%, #000000);
+    color: #ffffff;
+  }
+
+  /* Inside accent-filled surfaces (e.g. user chat bubble), use a rich darker shade of the accent */
+  .atlas-user-bubble::selection,
+  .atlas-user-bubble *::selection,
+  .bg-primary::selection,
+  .bg-primary *::selection {
+    background-color: color-mix(in srgb, hsl(var(--primary)) 45%, #000000);
+    color: #ffffff;
+  }
+
+  [data-accent="monochrome"]:not(.dark) .atlas-user-bubble::selection,
+  [data-accent="monochrome"]:not(.dark) .atlas-user-bubble *::selection,
+  [data-accent="monochrome"]:not(.dark) .bg-primary::selection,
+  [data-accent="monochrome"]:not(.dark) .bg-primary *::selection {
+    background-color: #52525b;
+    color: #ffffff;
   }
 
   /* Refined thin scrollbars */
@@ -104,8 +143,293 @@
 
 .dark .atlas-hero-bg {
   background-image:
-    radial-gradient(680px 360px at 50% 16%, hsl(213 94% 62% / 0.14), transparent 72%),
-    radial-gradient(460px 280px at 78% 10%, hsl(238 80% 66% / 0.1), transparent 70%);
+    radial-gradient(680px 360px at 50% 16%, hsl(var(--primary) / 0.14), transparent 72%),
+    radial-gradient(460px 280px at 78% 10%, hsl(var(--primary) / 0.08), transparent 70%);
+}
+
+[data-glow="off"] .atlas-hero-bg,
+[data-glow="off"].dark .atlas-hero-bg {
+  background-image: none;
+}
+
+/* ── SURFACE PALETTES (Light & Dark) ─────────────────────────────────── */
+[data-surface="midnight"] {
+  --background: 0 0% 100%;
+  --sidebar: 0 0% 98%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --secondary: 0 0% 95%;
+  --muted: 0 0% 95.5%;
+  --border: 0 0% 90%;
+  --input: 0 0% 89%;
+}
+.dark[data-surface="midnight"] {
+  --background: 220 27% 2.5%;
+  --sidebar: 220 20% 4.5%;
+  --card: 220 18% 6%;
+  --popover: 220 18% 6.5%;
+  --secondary: 220 15% 11%;
+  --muted: 220 15% 10.5%;
+  --border: 220 14% 14%;
+  --input: 220 14% 15.5%;
+}
+
+[data-surface="slate"] {
+  --background: 215 28% 96.5%;
+  --sidebar: 215 24% 93.5%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --secondary: 215 22% 91%;
+  --muted: 215 20% 92%;
+  --border: 215 18% 86%;
+  --input: 215 18% 85%;
+}
+.dark[data-surface="slate"] {
+  --background: 215 28% 8.5%;
+  --sidebar: 215 26% 10.5%;
+  --card: 215 25% 13%;
+  --popover: 215 25% 13.5%;
+  --secondary: 215 22% 18.5%;
+  --muted: 215 22% 17.5%;
+  --border: 215 20% 22%;
+  --input: 215 20% 23.5%;
+}
+
+[data-surface="stone"] {
+  --background: 36 33% 97%;
+  --foreground: 24 22% 13%;
+  --sidebar: 34 26% 94%;
+  --card: 36 40% 99.5%;
+  --card-foreground: 24 22% 13%;
+  --popover: 36 40% 99.5%;
+  --popover-foreground: 24 22% 13%;
+  --secondary: 33 20% 91%;
+  --muted: 33 18% 92%;
+  --muted-foreground: 28 10% 44%;
+  --border: 33 18% 86%;
+  --input: 33 18% 85%;
+}
+.dark[data-surface="stone"] {
+  --background: 26 14% 7%;
+  --foreground: 36 24% 94%;
+  --sidebar: 26 13% 9.2%;
+  --card: 26 12% 11.5%;
+  --card-foreground: 36 24% 94%;
+  --popover: 26 12% 12%;
+  --popover-foreground: 36 24% 94%;
+  --secondary: 26 10% 17%;
+  --muted: 26 10% 16%;
+  --muted-foreground: 30 10% 62%;
+  --border: 26 10% 20%;
+  --input: 26 10% 22%;
+}
+
+[data-surface="forest"] {
+  --background: 155 28% 97%;
+  --sidebar: 155 24% 94%;
+  --card: 0 0% 100%;
+  --popover: 0 0% 100%;
+  --secondary: 155 20% 91.5%;
+  --muted: 155 18% 92.5%;
+  --border: 155 16% 86.5%;
+  --input: 155 16% 85%;
+}
+.dark[data-surface="forest"] {
+  --background: 164 38% 5.2%;
+  --sidebar: 164 34% 7.4%;
+  --card: 164 30% 9.6%;
+  --popover: 164 30% 10.2%;
+  --secondary: 164 24% 14.5%;
+  --muted: 164 24% 13.8%;
+  --border: 164 22% 17.5%;
+  --input: 164 22% 19%;
+}
+
+/* ── ACCENT COLOR PALETTES (Light & Dark) ────────────────────────────── */
+[data-accent="violet"] {
+  --primary: 262 83% 56%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 262 83% 56%;
+  --accent: 262 80% 95%;
+  --accent-foreground: 262 78% 45%;
+}
+.dark[data-accent="violet"] {
+  --primary: 263 90% 72%;
+  --primary-foreground: 262 55% 11%;
+  --ring: 263 90% 72%;
+  --accent: 262 42% 19%;
+  --accent-foreground: 263 90% 80%;
+}
+
+[data-accent="emerald"] {
+  --primary: 160 84% 34%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 160 84% 34%;
+  --accent: 156 75% 94%;
+  --accent-foreground: 160 84% 26%;
+}
+.dark[data-accent="emerald"] {
+  --primary: 158 68% 54%;
+  --primary-foreground: 164 60% 9%;
+  --ring: 158 68% 54%;
+  --accent: 160 40% 17%;
+  --accent-foreground: 158 72% 70%;
+}
+
+[data-accent="cyan"] {
+  --primary: 192 91% 36%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 192 91% 36%;
+  --accent: 192 85% 94%;
+  --accent-foreground: 192 91% 28%;
+}
+.dark[data-accent="cyan"] {
+  --primary: 190 92% 55%;
+  --primary-foreground: 198 65% 9%;
+  --ring: 190 92% 55%;
+  --accent: 192 45% 17%;
+  --accent-foreground: 190 92% 72%;
+}
+
+[data-accent="indigo"] {
+  --primary: 239 84% 60%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 239 84% 60%;
+  --accent: 239 85% 95%;
+  --accent-foreground: 239 76% 48%;
+}
+.dark[data-accent="indigo"] {
+  --primary: 234 89% 73%;
+  --primary-foreground: 239 55% 11%;
+  --ring: 234 89% 73%;
+  --accent: 239 42% 19%;
+  --accent-foreground: 234 89% 82%;
+}
+
+[data-accent="amber"] {
+  --primary: 32 95% 44%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 32 95% 44%;
+  --accent: 38 92% 94%;
+  --accent-foreground: 32 95% 32%;
+}
+.dark[data-accent="amber"] {
+  --primary: 43 96% 58%;
+  --primary-foreground: 28 65% 10%;
+  --ring: 43 96% 58%;
+  --accent: 36 45% 17%;
+  --accent-foreground: 43 96% 72%;
+}
+
+[data-accent="rose"] {
+  --primary: 347 77% 50%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 347 77% 50%;
+  --accent: 347 82% 95%;
+  --accent-foreground: 347 77% 40%;
+}
+.dark[data-accent="rose"] {
+  --primary: 350 92% 68%;
+  --primary-foreground: 347 60% 11%;
+  --ring: 350 92% 68%;
+  --accent: 347 42% 18%;
+  --accent-foreground: 350 92% 78%;
+}
+
+[data-accent="monochrome"] {
+  --primary: 240 6% 12%;
+  --primary-foreground: 0 0% 98%;
+  --ring: 240 6% 24%;
+  --accent: 240 5% 92%;
+  --accent-foreground: 240 6% 12%;
+}
+.dark[data-accent="monochrome"] {
+  --primary: 0 0% 96%;
+  --primary-foreground: 240 6% 8%;
+  --ring: 0 0% 82%;
+  --accent: 240 5% 18%;
+  --accent-foreground: 0 0% 96%;
+}
+
+/* ── FONT PRESETS ────────────────────────────────────────────────────── */
+[data-font="geometric"] {
+  --font-sans: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", sans-serif;
+}
+[data-font="system"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+[data-font="editorial"] {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Newsreader", Georgia, serif;
+}
+[data-font="mono"] {
+  --font-sans: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* ── TAB BAR STYLES (Applies globally to all TabsList / TabsTrigger) ─── */
+[data-tab-style="underline"] .atlas-tabs-list {
+  background: transparent !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  border-bottom: 1px solid hsl(var(--border));
+  gap: 0.25rem;
+}
+[data-tab-style="underline"] .atlas-tabs-trigger {
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding-bottom: 0.45rem;
+}
+[data-tab-style="underline"] .atlas-tabs-trigger[data-state="active"] {
+  border-bottom-color: hsl(var(--primary));
+  color: hsl(var(--primary));
+}
+
+[data-tab-style="pills"] .atlas-tabs-list {
+  background: transparent !important;
+  padding: 0 !important;
+  gap: 0.375rem;
+}
+[data-tab-style="pills"] .atlas-tabs-trigger {
+  border-radius: 9999px !important;
+  border: 1px solid hsl(var(--border) / 0.7);
+  background: hsl(var(--card) / 0.6);
+}
+[data-tab-style="pills"] .atlas-tabs-trigger[data-state="active"] {
+  background: hsl(var(--primary)) !important;
+  color: hsl(var(--primary-foreground)) !important;
+  border-color: hsl(var(--primary));
+}
+
+/* ── VISUAL EFFECTS & DENSITY ────────────────────────────────────────── */
+[data-glass="off"] .backdrop-blur-md,
+[data-glass="off"] .backdrop-blur-sm,
+[data-glass="off"] .backdrop-blur {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-motion="off"] *,
+[data-motion="off"] *::before,
+[data-motion="off"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+[data-density="compact"] .atlas-prose {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+[data-density="spacious"] .atlas-prose {
+  font-size: 15.5px;
+  line-height: 1.78;
 }
 
 .atlas-dot-grid {
@@ -139,7 +463,7 @@
 .dark .atlas-composer:focus-within {
   box-shadow:
     0 2px 8px rgba(0, 0, 0, 0.35),
-    0 16px 38px -10px hsl(213 94% 62% / 0.22),
+    0 16px 38px -10px hsl(var(--primary) / 0.24),
     0 0 0 1.5px hsl(var(--primary) / 0.6);
 }
 
@@ -147,7 +471,18 @@
 @keyframes atlas-fade-up {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(10px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes atlas-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -155,8 +490,49 @@
   }
 }
 
+@keyframes atlas-pulse-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0);
+  }
+}
+
 .atlas-fade-up {
-  animation: atlas-fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: atlas-fade-up 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.atlas-page-enter {
+  animation: atlas-page-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.atlas-live-dot {
+  animation: atlas-pulse-ring 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Smooth spring sidebar glide (GPU-accelerated off-canvas peek + docked flex) */
+.atlas-sidebar-dock {
+  transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width;
+}
+
+.atlas-sidebar-drawer {
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.atlas-edge-pill {
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms ease,
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms ease;
 }
 
 /* Clean Markdown typography inside chat bubbles */
@@ -191,8 +567,25 @@
   @apply list-disc;
 }
 
+.atlas-prose ul li::marker {
+  color: hsl(var(--primary) / 0.72);
+}
+
 .atlas-prose ol {
   @apply list-decimal;
+}
+
+.atlas-prose ol li::marker {
+  color: hsl(var(--primary) / 0.8);
+  font-weight: 600;
+}
+
+.atlas-prose strong {
+  @apply font-semibold text-foreground;
+}
+
+.atlas-prose hr {
+  @apply my-3.5 border-border/60;
 }
 
 .atlas-prose code {
@@ -211,17 +604,66 @@
   @apply border-l-2 border-primary/40 pl-3.5 italic text-muted-foreground my-2.5;
 }
 
+/* GitHub-style Callouts inside Atlas answers */
+.atlas-callout {
+  @apply my-3 rounded-xl border px-3.5 py-2.5 text-[13px] not-italic;
+}
+.atlas-callout-title {
+  @apply text-[11px] font-semibold uppercase tracking-wider mb-1;
+}
+.atlas-callout-body p {
+  @apply m-0 leading-relaxed text-foreground/90;
+}
+.atlas-callout-note {
+  @apply border-sky-500/30 bg-sky-500/[0.06];
+}
+.atlas-callout-note .atlas-callout-title {
+  @apply text-sky-600 dark:text-sky-400;
+}
+.atlas-callout-tip {
+  @apply border-emerald-500/30 bg-emerald-500/[0.06];
+}
+.atlas-callout-tip .atlas-callout-title {
+  @apply text-emerald-600 dark:text-emerald-400;
+}
+.atlas-callout-important {
+  @apply border-primary/35 bg-primary/[0.06];
+}
+.atlas-callout-important .atlas-callout-title {
+  @apply text-primary;
+}
+.atlas-callout-warning {
+  @apply border-amber-500/35 bg-amber-500/[0.07];
+}
+.atlas-callout-warning .atlas-callout-title {
+  @apply text-amber-600 dark:text-amber-400;
+}
+.atlas-callout-caution {
+  @apply border-rose-500/35 bg-rose-500/[0.07];
+}
+.atlas-callout-caution .atlas-callout-title {
+  @apply text-rose-600 dark:text-rose-400;
+}
+
 .atlas-prose table {
-  @apply w-full text-xs border-collapse my-3 block overflow-x-auto rounded-lg;
+  @apply w-full text-xs border-collapse my-3 block overflow-x-auto rounded-xl border border-border/70;
 }
 
 .atlas-prose th,
 .atlas-prose td {
-  @apply border border-border px-2.5 py-1.5 text-left;
+  @apply border-b border-r last:border-r-0 border-border/60 px-3 py-2 text-left;
+}
+
+.atlas-prose tr:last-child td {
+  @apply border-b-0;
+}
+
+.atlas-prose tbody tr:nth-child(even) {
+  @apply bg-muted/25;
 }
 
 .atlas-prose th {
-  @apply bg-muted/60 font-medium;
+  @apply bg-muted/55 font-semibold text-foreground;
 }
 
 .atlas-prose a {

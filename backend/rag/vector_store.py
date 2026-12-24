@@ -31,6 +31,71 @@ class VectorStore:
 
         logger.info(f"VectorStore initialized: {self.collection_name} at {self.persist_dir}")
 
+    def get_collection_dimension(self) -> Optional[int]:
+        """Return the current vector dimensionality locked by ChromaDB, or None if empty."""
+        try:
+            if self.collection.count() == 0:
+                return None
+            sample = self.collection.get(limit=1, include=["embeddings"])
+            embs = sample.get("embeddings")
+            if embs is not None and len(embs) > 0:
+                return len(embs[0])
+        except Exception:
+            pass
+        return None
+
+    def migrate_collection_dimension(
+        self,
+        reembed_fn=None,
+        on_progress=None,
+    ) -> int:
+        """
+        Safely recreate the ChromaDB collection when the active embedding model's dimensionality
+        changes (e.g., 384d -> 768d -> 1024d -> 1536d), preserving and re-embedding all existing chunks.
+        Returns the number of chunks migrated.
+        """
+        raw = self.collection.get(include=["documents", "metadatas"])
+        old_ids = raw.get("ids") or []
+        old_docs = raw.get("documents") or []
+        old_metas = raw.get("metadatas") or []
+
+        logger.warning(
+            f"ChromaDB embedding dimension changed — recreating collection '{self.collection_name}' "
+            f"and re-embedding {len(old_ids)} existing chunk(s)..."
+        )
+        self.client.delete_collection(name=self.collection_name)
+        self.collection = self.client.get_or_create_collection(
+            name=self.collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+        if not old_ids:
+            return 0
+
+        if reembed_fn is None:
+            from rag import model_router
+            reembed_fn = lambda batch: model_router.embed_texts_task_sync(batch, input_type="passage")
+
+        batch_size = 32
+        migrated = 0
+        for start in range(0, len(old_ids), batch_size):
+            b_ids = old_ids[start : start + batch_size]
+            b_docs = old_docs[start : start + batch_size]
+            b_metas = old_metas[start : start + batch_size]
+            b_embs = reembed_fn(b_docs)
+            self.collection.add(
+                ids=b_ids,
+                documents=b_docs,
+                metadatas=b_metas,
+                embeddings=b_embs,
+            )
+            migrated += len(b_ids)
+            if on_progress:
+                on_progress(migrated, len(old_ids))
+
+        logger.info(f"Migrated {migrated} chunk(s) into new ChromaDB collection dimension.")
+        return migrated
+
     def add_documents(
         self,
         documents: List[str],
@@ -38,16 +103,33 @@ class VectorStore:
         metadatas: List[Dict[str, Any]],
         ids: List[str],
     ) -> int:
-        """Add documents to the vector store."""
+        """Add documents to the vector store, auto-migrating ChromaDB if embedding dimension changed."""
         if not documents:
             return 0
 
-        self.collection.add(
-            documents=documents,
-            embeddings=embeddings,
-            metadatas=metadatas,
-            ids=ids,
-        )
+        incoming_dim = len(embeddings[0]) if embeddings else None
+        existing_dim = self.get_collection_dimension()
+        if incoming_dim and existing_dim and incoming_dim != existing_dim:
+            self.migrate_collection_dimension()
+
+        try:
+            self.collection.add(
+                documents=documents,
+                embeddings=embeddings,
+                metadatas=metadatas,
+                ids=ids,
+            )
+        except Exception as e:
+            if "dimension" in str(e).lower():
+                self.migrate_collection_dimension()
+                self.collection.add(
+                    documents=documents,
+                    embeddings=embeddings,
+                    metadatas=metadatas,
+                    ids=ids,
+                )
+            else:
+                raise
         return len(documents)
 
     def similarity_search(
@@ -72,12 +154,28 @@ class VectorStore:
         multiplier = 6 if allowed_doc_ids is not None else (3 if allowed_space_ids is not None else 1)
         fetch_k = min(max(top_k * multiplier, 25 if allowed_doc_ids is not None else top_k), total)
 
-        results = self.collection.query(
-            query_embeddings=[query_embedding],
-            n_results=fetch_k,
-            where=filter_metadata,
-            include=["documents", "metadatas", "distances"],
-        )
+        try:
+            results = self.collection.query(
+                query_embeddings=[query_embedding],
+                n_results=fetch_k,
+                where=filter_metadata,
+                include=["documents", "metadatas", "distances"],
+            )
+        except Exception as e:
+            if "dimension" in str(e).lower():
+                logger.warning(f"Query dimension mismatch ({e}); auto-migrating collection to active embedding dimension...")
+                self.migrate_collection_dimension()
+                total = self.collection.count()
+                if total == 0:
+                    return []
+                results = self.collection.query(
+                    query_embeddings=[query_embedding],
+                    n_results=min(fetch_k, total),
+                    where=filter_metadata,
+                    include=["documents", "metadatas", "distances"],
+                )
+            else:
+                raise
 
         if not results["documents"] or not results["documents"][0]:
             return []

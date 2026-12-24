@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/authStore';
 import type {
+  ActiveJobsResponse,
   ActiveSessionRecord,
   AdminOverview,
   ApiKeyRecord,
@@ -20,6 +21,7 @@ import type {
   EnhancedIngestRequest,
   EnhancedIngestResponse,
   FeedbackSummary,
+  FetchProviderModelsResponse,
   GovernanceSettings,
   HealthResponse,
   IngestResponse,
@@ -93,7 +95,10 @@ async function fetchMultipart<T>(url: string, formData: FormData): Promise<T> {
 }
 
 export interface StreamEvent {
-  type: 'content' | 'citation' | 'multimodal_context' | 'vision_images' | 'metadata' | 'done' | 'error';
+  type: 'status' | 'content' | 'citation' | 'multimodal_context' | 'vision_images' | 'metadata' | 'done' | 'error';
+  stage?: string;
+  label?: string;
+  detail?: string;
   content?: string;
   citation?: any;
   multimodalContext?: Record<string, any>[];
@@ -167,6 +172,7 @@ export const queryKeys = {
   adminOverview: ['admin', 'overview'] as const,
   adminSessions: ['admin', 'sessions'] as const,
   adminJobs: ['admin', 'jobs'] as const,
+  activeJobs: ['jobs', 'active'] as const,
   adminModels: ['admin', 'models'] as const,
   adminLocalModels: ['admin', 'localModels'] as const,
   adminGovernance: ['admin', 'governance'] as const,
@@ -423,6 +429,47 @@ export function useRevokeSession() {
   });
 }
 
+export function useActiveJobs(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.activeJobs,
+    queryFn: () => fetchJson<ActiveJobsResponse>(`${API_BASE}/jobs/active`),
+    enabled,
+    refetchInterval: (query) => {
+      const running = query.state.data?.runningCount || 0;
+      return running > 0 ? 1500 : 12000;
+    },
+    staleTime: 1000,
+  });
+}
+
+export function useClearFinishedJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      fetchJson<{ cleared: number }>(`${API_BASE}/jobs/finished`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
+      qc.invalidateQueries({ queryKey: queryKeys.adminJobs });
+      qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
+    },
+  });
+}
+
+export function useDismissJob() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (jobId: string) =>
+      fetchJson<{ deleted: boolean; id: string }>(`${API_BASE}/jobs/${encodeURIComponent(jobId)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
+      qc.invalidateQueries({ queryKey: queryKeys.adminJobs });
+      qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
+    },
+  });
+}
+
 export function useStartReingestJob() {
   const qc = useQueryClient();
   return useMutation({
@@ -434,6 +481,7 @@ export function useStartReingestJob() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
       qc.invalidateQueries({ queryKey: queryKeys.adminJobs });
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
     },
   });
 }
@@ -489,6 +537,20 @@ export function useTestTaskModel() {
   });
 }
 
+export function useFetchProviderModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { provider: string; taskType: string; apiKey?: string; baseUrl?: string }) =>
+      fetchJson<FetchProviderModelsResponse>(`${API_BASE}/admin/models/fetch`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.chatModels });
+    },
+  });
+}
+
 export function useRerankSandbox() {
   return useMutation({
     mutationFn: (payload: { query: string; spaceId?: string; topK?: number; rerankTopK?: number }) =>
@@ -523,6 +585,7 @@ export function useDownloadLocalModel() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.adminLocalModels });
       qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
     },
   });
 }
@@ -538,6 +601,23 @@ export function useDeleteLocalModel() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.adminLocalModels });
       qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
+    },
+  });
+}
+
+export function useDeleteAllLocalModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      fetchJson<{ deletedCount: number; deletedIds: string[]; freedMb: number }>(
+        `${API_BASE}/admin/local-models/all`,
+        { method: 'DELETE' }
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.adminLocalModels });
+      qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
     },
   });
 }
@@ -713,6 +793,7 @@ export function useIngestDocuments() {
   return useMutation({
     mutationFn: (formData: FormData) => fetchMultipart<IngestResponse>(`${API_BASE}/documents/ingest`, formData),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
       qc.invalidateQueries({ queryKey: queryKeys.documents });
       qc.invalidateQueries({ queryKey: queryKeys.stats });
     },
@@ -725,6 +806,7 @@ export function useEnhancedIngestUpload() {
     mutationFn: (formData: FormData) =>
       fetchMultipart<EnhancedIngestResponse>(`${API_BASE}/documents/ingest-enhanced`, formData),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
       qc.invalidateQueries({ queryKey: queryKeys.documents });
       qc.invalidateQueries({ queryKey: queryKeys.stats });
     },
@@ -740,6 +822,7 @@ export function useEnhancedIngestFolder() {
         body: JSON.stringify(request),
       }),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
       qc.invalidateQueries({ queryKey: queryKeys.documents });
       qc.invalidateQueries({ queryKey: queryKeys.stats });
     },
@@ -755,6 +838,7 @@ export function useEnhancedIngestFiles() {
         body: JSON.stringify(request),
       }),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.activeJobs });
       qc.invalidateQueries({ queryKey: queryKeys.documents });
       qc.invalidateQueries({ queryKey: queryKeys.stats });
     },
@@ -831,6 +915,26 @@ export function useAvailableChatModels() {
     queryKey: queryKeys.chatModels,
     queryFn: () => fetchJson<AvailableChatModelsResponse>(`${API_BASE}/chat/models`),
     staleTime: 30000,
+  });
+}
+
+export function useRefreshChatModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      fetchJson<AvailableChatModelsResponse & { success: boolean; message?: string; latencyMs?: number }>(
+        `${API_BASE}/chat/models/refresh`,
+        { method: 'POST' }
+      ),
+    onSuccess: (data) => {
+      qc.setQueryData<AvailableChatModelsResponse>(queryKeys.chatModels, {
+        provider: data.provider,
+        providerLabel: data.providerLabel,
+        defaultModel: data.defaultModel,
+        models: data.models,
+        lastFetchedAt: data.lastFetchedAt,
+      });
+    },
   });
 }
 

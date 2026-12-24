@@ -1,4 +1,4 @@
-/** Utility functions for the RAG PWA frontend */
+/** Utility functions for the Atlas frontend */
 
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -212,7 +212,7 @@ export function getFileExtension(filename: string): string {
   return filename.slice(((filename.lastIndexOf('.') - 1) >>> 0) + 2).toLowerCase();
 }
 
-/** Check if file type is supported by ATLAS / RAG-Anything */
+/** Check if file type is supported by Atlas */
 export function isSupportedFileType(filename: string): boolean {
   const supported = [
     'txt', 'md', 'pdf', 'csv', 'json', 'yaml', 'yml',

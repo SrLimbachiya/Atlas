@@ -261,16 +261,26 @@ def evict_reranker_model(model_name: str) -> None:
 
 
 def get_reranker_model(model_name: Optional[str] = None):
-    """Get or lazily load a CrossEncoder cached by exact model_name (prefers project-local folder)."""
+    """Get or lazily load a locally downloaded CrossEncoder (never auto-downloads from HuggingFace)."""
     target = model_name or settings.RERANKER_MODEL
     if target not in _reranker_models:
         from sentence_transformers import CrossEncoder
-        from rag.local_models import resolve_local_model_source
+        from rag.local_models import require_downloaded_local_model
 
-        source = resolve_local_model_source(target)
+        source = require_downloaded_local_model(target, task_type="reranker")
         needs_remote = any(k in target.lower() for k in ("jina", "nomic", "minicpm"))
         logger.info(f"Loading Cross-Encoder reranker model: {target} (source={source}, trust_remote_code={needs_remote})")
-        _reranker_models[target] = CrossEncoder(source, trust_remote_code=needs_remote)
+        try:
+            _reranker_models[target] = CrossEncoder(
+                source,
+                trust_remote_code=needs_remote,
+                local_files_only=True,
+            )
+        except ModuleNotFoundError as e:
+            raise RuntimeError(
+                f"Missing Python dependency '{e.name}' required by {target}. "
+                f"Install it with: uv pip install --python .venv/bin/python {e.name}"
+            ) from e
     return _reranker_models[target]
 
 

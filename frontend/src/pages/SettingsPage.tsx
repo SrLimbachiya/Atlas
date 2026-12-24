@@ -1,4 +1,4 @@
-/** Settings Page — Multi-Provider Task-Specific Model Router, Smart Retrieval & RAG-Anything */
+/** Settings Page — Multi-Provider Task-Specific Model Router, Smart Retrieval & Atlas Multimodal Parser */
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
@@ -14,8 +14,6 @@ import {
   HardDrive,
   Layers,
   Loader2,
-  Monitor,
-  Moon,
   Palette,
   Play,
   Plus,
@@ -25,10 +23,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Sun,
   Trash2,
   Wand2,
 } from 'lucide-react';
+import { AppearanceStudio } from '@/components/AppearanceStudio';
+import { BackgroundJobsChip } from '@/components/BackgroundJobsChip';
 import { DocsGuideButton } from '@/components/DocsGuideButton';
 import { PwaInstallButton } from '@/components/PwaInstallControls';
 import { Badge } from '@/components/ui/badge';
@@ -36,6 +35,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { ModelCombobox } from '@/components/ui/model-combobox';
 import { Progress } from '@/components/ui/progress';
 import {
   Select,
@@ -51,8 +51,10 @@ import {
   useAdminGovernance,
   useClearCache,
   useConfig,
+  useDeleteAllLocalModels,
   useDeleteLocalModel,
   useDownloadLocalModel,
+  useFetchProviderModels,
   useLocalModels,
   useModelRouting,
   useRerankSandbox,
@@ -64,15 +66,16 @@ import {
 import {
   MODEL_OPTIONS,
   type Config,
+  type FetchedProviderModel,
   type GovernanceSettings,
+  type LocalModelPreset,
   type LocalModelRecord,
   type RerankSandboxResponse,
   type SmartRetrievalConfig,
   type TaskModelConfig,
-  type Theme,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { useAuthStore, useConfigStore, useUIStore } from '@/stores';
+import { useAuthStore, useConfigStore } from '@/stores';
 
 const TASK_META: Array<{
   key: 'chat' | 'embedding' | 'retrieval' | 'reranker' | 'vision';
@@ -137,7 +140,7 @@ const SINGLE_PROVIDER_PRESETS: Record<
       embedding: { provider: 'openai', model: 'text-embedding-3-small', baseUrl: '', apiKey, dimensions: 1536 },
       retrieval: { provider: 'openai', model: 'gpt-4o-mini', baseUrl: '', apiKey },
       vision: { provider: 'openai', model: 'gpt-4o-mini', baseUrl: '', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   gemini: {
@@ -149,7 +152,7 @@ const SINGLE_PROVIDER_PRESETS: Record<
       embedding: { provider: 'gemini', model: 'text-embedding-004', baseUrl: '', apiKey, dimensions: 768 },
       retrieval: { provider: 'gemini', model: 'gemini-2.5-flash', baseUrl: '', apiKey },
       vision: { provider: 'gemini', model: 'gemini-2.5-flash', baseUrl: '', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   anthropic: {
@@ -158,10 +161,10 @@ const SINGLE_PROVIDER_PRESETS: Record<
     needsKey: true,
     buildTasks: (apiKey) => ({
       chat: { provider: 'anthropic', model: 'claude-3-5-sonnet-latest', baseUrl: '', apiKey },
-      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      embedding: { provider: 'local', model: 'intfloat/multilingual-e5-base', baseUrl: '', dimensions: 768 },
       retrieval: { provider: 'anthropic', model: 'claude-3-5-haiku-latest', baseUrl: '', apiKey },
       vision: { provider: 'anthropic', model: 'claude-3-5-sonnet-latest', baseUrl: '', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   lmstudio: {
@@ -173,10 +176,10 @@ const SINGLE_PROVIDER_PRESETS: Record<
       const url = baseUrl.trim() || 'http://localhost:1234/v1';
       return {
         chat: { provider: 'lmstudio', model: 'local-model', baseUrl: url },
-        embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+        embedding: { provider: 'local', model: 'intfloat/multilingual-e5-base', baseUrl: '', dimensions: 768 },
         retrieval: { provider: 'lmstudio', model: 'local-model', baseUrl: url },
         vision: { provider: 'lmstudio', model: 'local-model', baseUrl: url },
-        reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+        reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
       };
     },
   },
@@ -192,7 +195,7 @@ const SINGLE_PROVIDER_PRESETS: Record<
         embedding: { provider: 'ollama', model: 'nomic-embed-text', baseUrl: url, dimensions: 768 },
         retrieval: { provider: 'ollama', model: 'llama3.2', baseUrl: url },
         vision: { provider: 'ollama', model: 'qwen2.5vl', baseUrl: url },
-        reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+        reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
       };
     },
   },
@@ -205,7 +208,7 @@ const SINGLE_PROVIDER_PRESETS: Record<
       embedding: { provider: 'nvidia', model: 'nvidia/nv-embedqa-e5-v5', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey, dimensions: 1024 },
       retrieval: { provider: 'nvidia', model: 'meta/llama-3.1-8b-instruct', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey },
       vision: { provider: 'nvidia', model: 'meta/llama-3.2-90b-vision-instruct', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   groq: {
@@ -214,10 +217,10 @@ const SINGLE_PROVIDER_PRESETS: Record<
     needsKey: true,
     buildTasks: (apiKey) => ({
       chat: { provider: 'groq', model: 'llama-3.3-70b-versatile', baseUrl: 'https://api.groq.com/openai/v1', apiKey },
-      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      embedding: { provider: 'local', model: 'intfloat/multilingual-e5-base', baseUrl: '', dimensions: 768 },
       retrieval: { provider: 'groq', model: 'llama-3.1-8b-instant', baseUrl: 'https://api.groq.com/openai/v1', apiKey },
       vision: { provider: 'groq', model: 'meta-llama/llama-4-scout-17b-16e-instruct', baseUrl: 'https://api.groq.com/openai/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   deepseek: {
@@ -226,9 +229,9 @@ const SINGLE_PROVIDER_PRESETS: Record<
     needsKey: true,
     buildTasks: (apiKey) => ({
       chat: { provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', apiKey },
-      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      embedding: { provider: 'local', model: 'intfloat/multilingual-e5-base', baseUrl: '', dimensions: 768 },
       retrieval: { provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   mistral: {
@@ -240,7 +243,7 @@ const SINGLE_PROVIDER_PRESETS: Record<
       embedding: { provider: 'mistral', model: 'mistral-embed', baseUrl: 'https://api.mistral.ai/v1', apiKey, dimensions: 1024 },
       retrieval: { provider: 'mistral', model: 'mistral-small-latest', baseUrl: 'https://api.mistral.ai/v1', apiKey },
       vision: { provider: 'mistral', model: 'pixtral-large-latest', baseUrl: 'https://api.mistral.ai/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   together: {
@@ -252,7 +255,7 @@ const SINGLE_PROVIDER_PRESETS: Record<
       embedding: { provider: 'together', model: 'BAAI/bge-large-en-v1.5', baseUrl: 'https://api.together.xyz/v1', apiKey, dimensions: 1024 },
       retrieval: { provider: 'together', model: 'meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo', baseUrl: 'https://api.together.xyz/v1', apiKey },
       vision: { provider: 'together', model: 'meta-llama/Llama-3.2-90B-Vision-Instruct-Turbo', baseUrl: 'https://api.together.xyz/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   fireworks: {
@@ -264,7 +267,7 @@ const SINGLE_PROVIDER_PRESETS: Record<
       embedding: { provider: 'fireworks', model: 'nomic-ai/nomic-embed-text-v1.5', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKey, dimensions: 768 },
       retrieval: { provider: 'fireworks', model: 'accounts/fireworks/models/llama-v3p1-8b-instruct', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKey },
       vision: { provider: 'fireworks', model: 'accounts/fireworks/models/llama-v3p2-90b-vision-instruct', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   xai: {
@@ -273,10 +276,10 @@ const SINGLE_PROVIDER_PRESETS: Record<
     needsKey: true,
     buildTasks: (apiKey) => ({
       chat: { provider: 'xai', model: 'grok-3-mini', baseUrl: 'https://api.x.ai/v1', apiKey },
-      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      embedding: { provider: 'local', model: 'intfloat/multilingual-e5-base', baseUrl: '', dimensions: 768 },
       retrieval: { provider: 'xai', model: 'grok-3-mini', baseUrl: 'https://api.x.ai/v1', apiKey },
       vision: { provider: 'xai', model: 'grok-2-vision-latest', baseUrl: 'https://api.x.ai/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   cerebras: {
@@ -285,9 +288,9 @@ const SINGLE_PROVIDER_PRESETS: Record<
     needsKey: true,
     buildTasks: (apiKey) => ({
       chat: { provider: 'cerebras', model: 'llama-3.3-70b', baseUrl: 'https://api.cerebras.ai/v1', apiKey },
-      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      embedding: { provider: 'local', model: 'intfloat/multilingual-e5-base', baseUrl: '', dimensions: 768 },
       retrieval: { provider: 'cerebras', model: 'llama3.1-8b', baseUrl: 'https://api.cerebras.ai/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   sambanova: {
@@ -296,10 +299,10 @@ const SINGLE_PROVIDER_PRESETS: Record<
     needsKey: true,
     buildTasks: (apiKey) => ({
       chat: { provider: 'sambanova', model: 'Meta-Llama-3.3-70B-Instruct', baseUrl: 'https://api.sambanova.ai/v1', apiKey },
-      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      embedding: { provider: 'local', model: 'intfloat/multilingual-e5-base', baseUrl: '', dimensions: 768 },
       retrieval: { provider: 'sambanova', model: 'Meta-Llama-3.1-8B-Instruct', baseUrl: 'https://api.sambanova.ai/v1', apiKey },
       vision: { provider: 'sambanova', model: 'Llama-3.2-90B-Vision-Instruct', baseUrl: 'https://api.sambanova.ai/v1', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
   openrouter: {
@@ -311,28 +314,31 @@ const SINGLE_PROVIDER_PRESETS: Record<
       embedding: { provider: 'openrouter', model: 'openai/text-embedding-3-small', baseUrl: '', apiKey, dimensions: 1536 },
       retrieval: { provider: 'openrouter', model: 'openai/gpt-4o-mini', baseUrl: '', apiKey },
       vision: { provider: 'openrouter', model: 'openai/gpt-4o', baseUrl: '', apiKey },
-      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      reranker: { provider: 'local', model: 'jinaai/jina-reranker-v2-base-multilingual', baseUrl: '' },
     }),
   },
 };
 
 export function SettingsPage() {
+  const { user } = useAuthStore();
+  const isAdmin = Boolean(user?.isSuperAdmin);
+
   const { data: serverConfig } = useConfig();
-  const { data: routingData } = useModelRouting(true);
-  const { data: localModelsData, refetch: refetchLocalModels } = useLocalModels(true);
-  const { data: govData } = useAdminGovernance(true);
+  const { data: routingData } = useModelRouting(isAdmin);
+  const { data: localModelsData, refetch: refetchLocalModels } = useLocalModels(isAdmin);
+  const { data: govData } = useAdminGovernance(isAdmin);
   const updateConfig = useUpdateConfig();
   const updateRouting = useUpdateModelRouting();
   const downloadLocalModel = useDownloadLocalModel();
   const deleteLocalModel = useDeleteLocalModel();
+  const deleteAllLocalModels = useDeleteAllLocalModels();
   const updateGovernance = useUpdateAdminGovernance();
   const testTaskModel = useTestTaskModel();
+  const fetchProviderModels = useFetchProviderModels();
   const rerankSandbox = useRerankSandbox();
   const clearCache = useClearCache();
 
-  const { user } = useAuthStore();
   const { config, setConfig } = useConfigStore();
-  const { theme, setTheme } = useUIStore();
 
   const [taskDrafts, setTaskDrafts] = useState<Record<string, TaskModelConfig>>({});
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
@@ -351,6 +357,10 @@ export function SettingsPage() {
     similarityThreshold: 0.0,
   });
   const [testingTask, setTestingTask] = useState<string | null>(null);
+  const [fetchingTask, setFetchingTask] = useState<string | null>(null);
+  const [fetchedModelsByTask, setFetchedModelsByTask] = useState<
+    Record<string, { provider: string; models: FetchedProviderModel[]; hasFetched: boolean }>
+  >({});
   const [sandboxQuery, setSandboxQuery] = useState('');
   const [sandboxSpaceId, setSandboxSpaceId] = useState('all');
   const [sandboxResult, setSandboxResult] = useState<RerankSandboxResponse | null>(null);
@@ -367,9 +377,104 @@ export function SettingsPage() {
   const [localLangFilter, setLocalLangFilter] = useState<'all' | 'multilingual' | 'english'>('all');
 
   const localModels = localModelsData?.models || [];
+  const localPresets = localModelsData?.presets || [];
+  const systemProfile = localModelsData?.systemProfile;
   const localModelMap = new Map<string, LocalModelRecord>(localModels.map((m) => [m.id, m]));
+  const downloadedLocalCount = localModels.filter((m) => m.status === 'downloaded').length;
   const totalDownloadedLocalMb = localModels.reduce((sum, m) => sum + (m.status === 'downloaded' ? m.diskSizeMb : 0), 0);
   const downloadingCount = localModels.filter((m) => m.status === 'downloading').length;
+
+  const handleDeleteAllLocalModels = async () => {
+    if (downloadedLocalCount === 0) return;
+    const confirmed = window.confirm(
+      `Delete all ${downloadedLocalCount} downloaded local model(s) and free ${totalDownloadedLocalMb.toFixed(1)} MB of disk space?\n\nYou can re-download any model anytime.`
+    );
+    if (!confirmed) return;
+    try {
+      const res = await deleteAllLocalModels.mutateAsync();
+      toast.success(`Deleted ${res.deletedCount} local model(s)`, {
+        description: `Reclaimed ${res.freedMb} MB of storage space.`,
+      });
+    } catch (err) {
+      toast.error('Failed to delete local models', {
+        description: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  };
+
+  const handleDeletePresetPair = async (preset: LocalModelPreset) => {
+    const targets: string[] = [];
+    if (preset.embeddingStatus === 'downloaded') targets.push(preset.embeddingModel);
+    if (preset.rerankerStatus === 'downloaded') targets.push(preset.rerankerModel);
+    if (targets.length === 0) return;
+
+    const confirmed = window.confirm(
+      `Delete downloaded model(s) for "${preset.name}"?\n\n${targets.join('\n')}\n\nThis frees disk space immediately and can be re-downloaded anytime.`
+    );
+    if (!confirmed) return;
+
+    try {
+      let totalFreed = 0;
+      for (const mid of targets) {
+        const res = await deleteLocalModel.mutateAsync(mid);
+        totalFreed += res.freedMb || 0;
+      }
+      toast.success(`Deleted ${targets.length} model(s) from "${preset.name}"`, {
+        description: `Reclaimed ${totalFreed.toFixed(1)} MB of storage space.`,
+      });
+    } catch (err) {
+      toast.error('Failed to delete pair', {
+        description: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  };
+
+  const handleApplyLocalPreset = async (preset: LocalModelPreset) => {
+    try {
+      const started: string[] = [];
+      if (preset.embeddingStatus !== 'downloaded' && preset.embeddingStatus !== 'downloading') {
+        await downloadLocalModel.mutateAsync({ modelId: preset.embeddingModel, taskType: 'embedding' });
+        started.push(preset.embeddingModel);
+      }
+      if (preset.rerankerStatus !== 'downloaded' && preset.rerankerStatus !== 'downloading') {
+        await downloadLocalModel.mutateAsync({ modelId: preset.rerankerModel, taskType: 'reranker' });
+        started.push(preset.rerankerModel);
+      }
+
+      await updateRouting.mutateAsync({
+        tasks: {
+          embedding: {
+            ...(taskDrafts.embedding || {}),
+            provider: 'local',
+            model: preset.embeddingModel,
+            baseUrl: '',
+            dimensions: preset.embeddingDimensions,
+          },
+          reranker: {
+            ...(taskDrafts.reranker || {}),
+            provider: 'local',
+            model: preset.rerankerModel,
+            baseUrl: '',
+          },
+        },
+      });
+      await refetchLocalModels();
+
+      if (started.length > 0) {
+        toast.success(`Selected ${preset.name} & started downloading`, {
+          description: `Downloading ${started.join(' + ')} into backend/data/models/. Progress updates live.`,
+        });
+      } else {
+        toast.success(`Activated ${preset.name}`, {
+          description: `${preset.embeddingModel} (${preset.embeddingDimensions}d) + ${preset.rerankerModel}`,
+        });
+      }
+    } catch (err) {
+      toast.error('Failed to apply model preset', {
+        description: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  };
 
   const handleDownloadLocalModel = async (modelId: string, taskType: 'embedding' | 'reranker') => {
     const clean = modelId.trim();
@@ -521,6 +626,41 @@ export function SettingsPage() {
     }
   };
 
+  const handleFetchModels = async (taskKey: string) => {
+    const draft = taskDrafts[taskKey];
+    if (!draft) return;
+    setFetchingTask(taskKey);
+    try {
+      const res = await fetchProviderModels.mutateAsync({
+        provider: draft.provider,
+        taskType: taskKey,
+        apiKey: keyDrafts[taskKey]?.trim() || undefined,
+        baseUrl: draft.baseUrl?.trim() || undefined,
+      });
+      if (res.success) {
+        setFetchedModelsByTask((prev) => ({
+          ...prev,
+          [taskKey]: { provider: draft.provider, models: res.models || [], hasFetched: true },
+        }));
+        if (res.models.length > 0) {
+          toast.success(res.message || `Fetched ${res.models.length} models`);
+        } else {
+          toast.info(res.message || 'No models returned — you can type a custom model ID');
+        }
+      } else {
+        setFetchedModelsByTask((prev) => ({
+          ...prev,
+          [taskKey]: { provider: draft.provider, models: [], hasFetched: true },
+        }));
+        toast.error('Could not fetch models', { description: res.error || 'Check your API key or endpoint' });
+      }
+    } catch (err) {
+      toast.error('Fetch models failed', { description: err instanceof Error ? err.message : 'Unknown error' });
+    } finally {
+      setFetchingTask(null);
+    }
+  };
+
   const handleTestTask = async (taskKey: string) => {
     setTestingTask(taskKey);
     try {
@@ -569,6 +709,31 @@ export function SettingsPage() {
     }
   };
 
+  if (!isAdmin) {
+    return (
+      <div className="flex h-full flex-col overflow-hidden bg-background">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 sm:px-6 bg-background/80 backdrop-blur-md">
+          <div className="min-w-0">
+            <h1 className="text-base font-semibold tracking-tight truncate">Appearance &amp; Personalization</h1>
+            <p className="text-xs text-muted-foreground truncate">
+              Customize Atlas themes, accent colors, fonts, sidebar, tabs, and workspace layout
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <BackgroundJobsChip />
+            <DocsGuideButton />
+            <PwaInstallButton />
+          </div>
+        </header>
+        <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+          <div className="mx-auto max-w-4xl">
+            <AppearanceStudio />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background">
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 sm:px-6 bg-background/80 backdrop-blur-md">
@@ -579,6 +744,7 @@ export function SettingsPage() {
           </p>
         </div>
         <div className="flex items-center gap-1.5">
+          <BackgroundJobsChip />
           <DocsGuideButton />
           <PwaInstallButton />
         </div>
@@ -592,7 +758,7 @@ export function SettingsPage() {
                 <TabsTrigger value="router" className="gap-1.5 text-xs"><Cpu className="h-3.5 w-3.5" />Model Router</TabsTrigger>
                 <TabsTrigger value="smart" className="gap-1.5 text-xs"><Sparkles className="h-3.5 w-3.5" />Smart Retrieval</TabsTrigger>
                 <TabsTrigger value="governance" className="gap-1.5 text-xs"><ShieldCheck className="h-3.5 w-3.5" />Guardrails</TabsTrigger>
-                <TabsTrigger value="raganything" className="gap-1.5 text-xs"><Layers className="h-3.5 w-3.5" />RAG-Anything</TabsTrigger>
+                <TabsTrigger value="multimodal" className="gap-1.5 text-xs"><Layers className="h-3.5 w-3.5" />Multimodal</TabsTrigger>
                 <TabsTrigger value="appearance" className="gap-1.5 text-xs"><Palette className="h-3.5 w-3.5" />Appearance</TabsTrigger>
               </TabsList>
             </div>
@@ -705,8 +871,11 @@ export function SettingsPage() {
               {TASK_META.map(({ key, title, badge, description, whenUsed }) => {
                 const draft = taskDrafts[key];
                 const providers = routingData?.catalog?.[key]?.providers || [];
-                const activeProvider = providers.find((p) => p.id === draft?.provider);
                 const needsKey = draft && !['local', 'ollama', 'lmstudio', 'vllm', 'none', 'llm'].includes(draft.provider);
+                const fetchedEntry =
+                  draft && fetchedModelsByTask[key]?.provider === draft.provider
+                    ? fetchedModelsByTask[key]
+                    : undefined;
                 const localStatus =
                   draft && draft.provider === 'local' && (key === 'embedding' || key === 'reranker')
                     ? localModelMap.get(draft.model)
@@ -749,32 +918,45 @@ export function SettingsPage() {
                           )}
                           <Badge variant={draft.apiKeyConfigured ? 'secondary' : 'outline'} className="text-[11px] gap-1">
                             {draft.apiKeyConfigured && <CheckCircle2 className="h-3 w-3 text-emerald-500" />}
-                            {draft.provider}/{draft.model}
+                            {draft.provider}/{draft.model || 'select model'}
                           </Badge>
                         </div>
                       </div>
                     </CardHeader>
                     <CardContent className="space-y-3">
+                      {/* Row 1: Provider + API Key (or Base URL for key-free endpoints) */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {/* Provider */}
                         <div className="space-y-1">
-                          <Label className="text-xs">Provider</Label>
+                          <Label className="text-xs">1. Provider</Label>
                           <Select
                             value={draft.provider}
                             onValueChange={(prov) => {
-                              const firstModel = providers.find((p) => p.id === prov)?.models?.[0] || draft.model;
                               const defaultUrl = routingData?.defaultUrls?.[prov] || '';
+                              const savedTask = routingData?.tasks?.[key];
+                              const restoredModel =
+                                savedTask && savedTask.provider === prov
+                                  ? savedTask.model
+                                  : prov === 'none'
+                                    ? 'none'
+                                    : prov === 'llm'
+                                      ? 'retrieval-llm'
+                                      : '';
+                              setFetchedModelsByTask((prev) => {
+                                const next = { ...prev };
+                                delete next[key];
+                                return next;
+                              });
                               setTaskDrafts((prev) => ({
                                 ...prev,
                                 [key]: {
                                   ...draft,
                                   provider: prov,
-                                  model: firstModel,
-                                  baseUrl: ['ollama', 'lmstudio', 'vllm', 'custom'].includes(prov) ? defaultUrl : defaultUrl,
+                                  model: restoredModel,
+                                  baseUrl: defaultUrl,
                                   dimensions:
                                     key === 'embedding'
                                       ? prov === 'local'
-                                        ? 384
+                                        ? 768
                                         : ['ollama', 'gemini', 'fireworks'].includes(prov)
                                           ? 768
                                           : ['nvidia', 'mistral', 'voyage', 'jina', 'cohere', 'together'].includes(prov)
@@ -794,94 +976,142 @@ export function SettingsPage() {
                           </Select>
                         </div>
 
-                        {/* Model (Preset picker + custom input) */}
-                        <div className="space-y-1">
-                          <Label className="text-xs">Model Name</Label>
-                          <div className="flex gap-1.5">
-                            <Input
-                              value={draft.model}
-                              onChange={(e) =>
-                                setTaskDrafts((prev) => ({ ...prev, [key]: { ...draft, model: e.target.value } }))
-                              }
-                              className="h-9 font-mono text-xs flex-1"
-                              placeholder="Model identifier"
-                            />
-                            {activeProvider && activeProvider.models.length > 0 && (
-                              <Select
-                                value={activeProvider.models.includes(draft.model) ? draft.model : ''}
-                                onValueChange={(m) => {
-                                  const matchedLocal = key === 'embedding' && draft.provider === 'local' ? localModelMap.get(m) : undefined;
-                                  setTaskDrafts((prev) => ({
-                                    ...prev,
-                                    [key]: {
-                                      ...draft,
-                                      model: m,
-                                      ...(matchedLocal && matchedLocal.dimensions > 0
-                                        ? { dimensions: matchedLocal.dimensions }
-                                        : {}),
-                                    },
-                                  }));
-                                }}
-                              >
-                                <SelectTrigger className="h-9 w-24 text-xs"><SelectValue placeholder="Presets" /></SelectTrigger>
-                                <SelectContent>
-                                  {activeProvider.models.map((m) => (
-                                    <SelectItem key={m} value={m} className="font-mono text-xs">{m}</SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {/* Base URL */}
-                        {draft.provider !== 'local' && draft.provider !== 'none' && draft.provider !== 'llm' && (
-                          <div className="space-y-1">
-                            <Label className="text-xs">Base URL (optional / custom endpoint)</Label>
-                            <Input
-                              value={draft.baseUrl}
-                              onChange={(e) =>
-                                setTaskDrafts((prev) => ({ ...prev, [key]: { ...draft, baseUrl: e.target.value } }))
-                              }
-                              placeholder="Default provider URL"
-                              className="h-9 font-mono text-xs"
-                            />
-                          </div>
-                        )}
-
-                        {/* Task-specific API Key */}
-                        {needsKey && (
+                        {needsKey ? (
                           <div className="space-y-1">
                             <Label className="text-xs">
-                              API Key {draft.apiKeyConfigured ? '(configured — enter to override)' : '(required)'}
+                              2. API Key {draft.apiKeyConfigured ? '(saved — enter to override)' : '(required before fetching)'}
                             </Label>
                             <Input
                               type="password"
                               value={keyDrafts[key] || ''}
                               onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
-                              placeholder={draft.apiKeyConfigured ? '•••••••• (saved)' : 'Paste API key...'}
+                              placeholder={draft.apiKeyConfigured ? '•••••••• (saved — ready to fetch)' : 'Paste API key...'}
                               className="h-9 font-mono text-xs"
                             />
                           </div>
-                        )}
-
-                        {/* Dimensions for Embedding */}
-                        {key === 'embedding' && (
+                        ) : draft.provider !== 'local' && draft.provider !== 'none' && draft.provider !== 'llm' ? (
                           <div className="space-y-1">
-                            <Label className="text-xs">Embedding Dimensions</Label>
+                            <Label className="text-xs">2. Local Server Base URL</Label>
                             <Input
-                              type="number"
-                              value={draft.dimensions}
+                              value={draft.baseUrl}
                               onChange={(e) =>
-                                setTaskDrafts((prev) => ({ ...prev, [key]: { ...draft, dimensions: Number(e.target.value) || 1536 } }))
+                                setTaskDrafts((prev) => ({ ...prev, [key]: { ...draft, baseUrl: e.target.value } }))
                               }
-                              className="h-9 text-xs"
+                              placeholder="Default local endpoint"
+                              className="h-9 font-mono text-xs"
                             />
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <Label className="text-xs">2. Local Runtime</Label>
+                            <div className="flex h-9 items-center rounded-md border border-dashed bg-muted/30 px-3 text-xs text-muted-foreground">
+                              {draft.provider === 'local'
+                                ? 'Uses models downloaded in Local Model Manager below'
+                                : draft.provider === 'none'
+                                  ? 'Disabled — Hybrid RRF + BM25 only'
+                                  : 'Uses your configured Retrieval LLM'}
+                            </div>
                           </div>
                         )}
                       </div>
+
+                      {/* Row 2: Fetch Models + Searchable Select2 Model Picker */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label className="text-xs">3. Model (Fetch live models, then search &amp; select)</Label>
+                          {fetchedEntry?.hasFetched && (
+                            <span className="text-[10.5px] font-mono text-emerald-600 dark:text-emerald-400">
+                              {fetchedEntry.models.length} live model{fetchedEntry.models.length === 1 ? '' : 's'} loaded
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            className="h-9 text-xs shrink-0 gap-1.5"
+                            onClick={() => handleFetchModels(key)}
+                            disabled={fetchingTask === key}
+                          >
+                            {fetchingTask === key ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            )}
+                            Fetch Models
+                          </Button>
+                          <ModelCombobox
+                            value={draft.model}
+                            options={fetchedEntry?.models || []}
+                            hasFetched={Boolean(fetchedEntry?.hasFetched)}
+                            isFetching={fetchingTask === key}
+                            placeholder={
+                              fetchedEntry?.hasFetched
+                                ? 'Search & pick a fetched model...'
+                                : 'Click "Fetch Models" first (or type model ID)...'
+                            }
+                            emptyHint={
+                              draft.provider === 'local'
+                                ? 'Click "Fetch Models" to list your downloaded local models (download models in Local Model Manager below).'
+                                : 'Put your API key above and click "Fetch Models" to load live models, or type any model ID.'
+                            }
+                            onChange={(modelId, opt) => {
+                              const matchedLocal =
+                                key === 'embedding' && draft.provider === 'local'
+                                  ? localModelMap.get(modelId)
+                                  : undefined;
+                              const nextDim = opt?.dimensions || matchedLocal?.dimensions;
+                              setTaskDrafts((prev) => ({
+                                ...prev,
+                                [key]: {
+                                  ...draft,
+                                  model: modelId,
+                                  ...(key === 'embedding' && nextDim && nextDim > 0
+                                    ? { dimensions: nextDim }
+                                    : {}),
+                                },
+                              }));
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Row 3: Optional Base URL (for cloud providers) & Embedding Dimensions */}
+                      {(needsKey || key === 'embedding') && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {needsKey && (
+                            <div className="space-y-1">
+                              <Label className="text-xs">Custom Base URL (optional)</Label>
+                              <Input
+                                value={draft.baseUrl}
+                                onChange={(e) =>
+                                  setTaskDrafts((prev) => ({ ...prev, [key]: { ...draft, baseUrl: e.target.value } }))
+                                }
+                                placeholder="Default provider URL"
+                                className="h-9 font-mono text-xs"
+                              />
+                            </div>
+                          )}
+
+                          {key === 'embedding' && (
+                            <div className="space-y-1">
+                              <Label className="text-xs">Embedding Dimensions</Label>
+                              <Input
+                                type="number"
+                                value={draft.dimensions}
+                                onChange={(e) =>
+                                  setTaskDrafts((prev) => ({
+                                    ...prev,
+                                    [key]: { ...draft, dimensions: Number(e.target.value) || 768 },
+                                  }))
+                                }
+                                className="h-9 text-xs"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {draft.provider === 'local' &&
                         (key === 'embedding' || key === 'reranker') &&
@@ -927,6 +1157,20 @@ export function SettingsPage() {
                               Download Model
                             </Button>
                           )}
+                        {draft.provider === 'local' &&
+                          (key === 'embedding' || key === 'reranker') &&
+                          localStatus?.status === 'downloaded' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-8 text-xs border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => handleDeleteLocalModel(localStatus)}
+                              disabled={deleteLocalModel.isPending}
+                            >
+                              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                              Delete ({localStatus.diskSizeMb} MB)
+                            </Button>
+                          )}
                       </div>
                     </CardContent>
                   </Card>
@@ -943,10 +1187,10 @@ export function SettingsPage() {
                         Local Model Manager (Embeddings &amp; Re-arrangers)
                       </CardTitle>
                       <CardDescription className="text-xs leading-relaxed">
-                        Manage offline local models stored inside <code className="font-mono text-[11px]">backend/data/models/</code>. Starter defaults (~90 MB) prioritize speed; upgrade to <strong>BGE / Snowflake / BGE-M3</strong> for top retrieval accuracy, delete models to reclaim disk space, or download any custom HuggingFace model.
+                        Atlas <strong>never downloads local models automatically</strong>. Choose models stored in <code className="font-mono text-[11px]">backend/data/models/</code>, download only what you want, and delete any downloaded model anytime to reclaim storage space.
                       </CardDescription>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {downloadingCount > 0 && (
                         <Badge variant="outline" className="text-[11px] gap-1 border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400">
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -954,8 +1198,20 @@ export function SettingsPage() {
                         </Badge>
                       )}
                       <Badge variant="secondary" className="text-[11px] font-mono">
-                        {localModels.filter((m) => m.status === 'downloaded').length} ready · {totalDownloadedLocalMb.toFixed(1)} MB
+                        {downloadedLocalCount} downloaded · {totalDownloadedLocalMb.toFixed(1)} MB
                       </Badge>
+                      {downloadedLocalCount > 0 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-[11px] px-2.5 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={handleDeleteAllLocalModels}
+                          disabled={deleteAllLocalModels.isPending}
+                        >
+                          <Trash2 className="mr-1 h-3 w-3" />
+                          Delete All ({totalDownloadedLocalMb.toFixed(1)} MB)
+                        </Button>
+                      )}
                       <Button
                         size="icon"
                         variant="ghost"
@@ -969,12 +1225,145 @@ export function SettingsPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-5">
-                  {/* Multilingual & Indic Stack Guidance + Language Filter */}
-                  <div className="rounded-xl border border-primary/25 bg-primary/[0.04] p-3 space-y-2.5">
+                  {/* System Hardware Profile + System-Based Local Stack Presets */}
+                  <div className="rounded-xl border border-primary/25 bg-primary/[0.03] p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs font-semibold text-foreground">
-                        Multilingual &amp; Indic RAG Guide (Hindi, Gujarati, Bengali, Assamese, English &amp; 100+ Languages)
+                      <div>
+                        <div className="text-xs font-semibold text-foreground">
+                          Choose by Your System Hardware (Default Suggested: Balanced Multilingual)
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Default pair: <code className="font-mono">intfloat/multilingual-e5-base</code> (768d) + <code className="font-mono">jinaai/jina-reranker-v2-base-multilingual</code> — works across Hindi, Gujarati, Bengali, Assamese, English &amp; 100+ languages.
+                        </p>
                       </div>
+                      {systemProfile && (
+                        <Badge variant="outline" className="text-[11px] font-mono bg-background gap-1.5">
+                          <Cpu className="h-3 w-3 text-primary" />
+                          {systemProfile.accelerator} · {systemProfile.totalRamGb} GB RAM · {systemProfile.freeDiskGb} GB free
+                        </Badge>
+                      )}
+                    </div>
+
+                    {localPresets.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {localPresets.map((preset) => (
+                          <div
+                            key={preset.id}
+                            className={cn(
+                              'rounded-xl border bg-card p-3 flex flex-col justify-between gap-2.5 transition-colors',
+                              preset.isActivePair
+                                ? 'border-emerald-500/50 bg-emerald-500/[0.03]'
+                                : preset.isDefault
+                                  ? 'border-primary/40 shadow-sm'
+                                  : 'border-border/70'
+                            )}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="text-xs font-semibold">{preset.name}</span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge
+                                    variant={preset.isDefault ? 'default' : 'outline'}
+                                    className="text-[10px] px-1.5 py-0"
+                                  >
+                                    {preset.badge}
+                                  </Badge>
+                                  {preset.fitsSystem ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px] px-1.5 py-0 border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                                    >
+                                      Fits System
+                                    </Badge>
+                                  ) : (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px] px-1.5 py-0 border-amber-500/40 text-amber-600 dark:text-amber-400"
+                                    >
+                                      Needs {preset.minRamGb} GB+ RAM
+                                    </Badge>
+                                  )}
+                                </div>
+                              </div>
+                              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                {preset.description}
+                              </p>
+                              <div className="rounded-lg bg-muted/40 px-2.5 py-1.5 space-y-0.5 text-[10px] font-mono">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate">Emb: {preset.embeddingModel} ({preset.embeddingDimensions}d)</span>
+                                  <span className={cn(
+                                    'shrink-0',
+                                    preset.embeddingStatus === 'downloaded' ? 'text-emerald-600 dark:text-emerald-400' :
+                                    preset.embeddingStatus === 'downloading' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
+                                  )}>
+                                    {preset.embeddingStatus === 'downloaded' ? 'Ready' : preset.embeddingStatus === 'downloading' ? 'Downloading' : 'Not DL'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate">Rerank: {preset.rerankerModel}</span>
+                                  <span className={cn(
+                                    'shrink-0',
+                                    preset.rerankerStatus === 'downloaded' ? 'text-emerald-600 dark:text-emerald-400' :
+                                    preset.rerankerStatus === 'downloading' ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
+                                  )}>
+                                    {preset.rerankerStatus === 'downloaded' ? 'Ready' : preset.rerankerStatus === 'downloading' ? 'Downloading' : 'Not DL'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <span className="text-[10px] text-muted-foreground font-mono">
+                                {preset.approxTotalSize} · {preset.minRamGb} GB+ RAM
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {(preset.embeddingStatus === 'downloaded' || preset.rerankerStatus === 'downloaded') && !preset.anyDownloading && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-[11px] px-2 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                    onClick={() => handleDeletePresetPair(preset)}
+                                    disabled={deleteLocalModel.isPending}
+                                    title="Delete downloaded model(s) in this pair to reclaim disk space"
+                                  >
+                                    <Trash2 className="mr-1 h-3 w-3" />
+                                    Delete
+                                  </Button>
+                                )}
+                                {preset.isActivePair && preset.bothDownloaded ? (
+                                  <Badge className="text-[10px] gap-1 bg-emerald-600 hover:bg-emerald-600 text-white">
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    Active Pair
+                                  </Badge>
+                                ) : preset.anyDownloading ? (
+                                  <Badge variant="outline" className="text-[10px] gap-1 border-amber-500/40 text-amber-600 dark:text-amber-400">
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    Downloading...
+                                  </Badge>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant={preset.isDefault ? 'default' : 'outline'}
+                                    className="h-7 text-[11px] px-2.5"
+                                    onClick={() => handleApplyLocalPreset(preset)}
+                                    disabled={downloadLocalModel.isPending || updateRouting.isPending}
+                                  >
+                                    <Download className="mr-1 h-3 w-3" />
+                                    {preset.bothDownloaded ? 'Activate Pair' : preset.isActivePair ? 'Download Pair' : 'Download & Use'}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Language filter for individual models below */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/50">
+                      <span className="text-[11px] text-muted-foreground">
+                        Or mix &amp; match individual models below (download, switch, or delete anytime):
+                      </span>
                       <div className="inline-flex items-center rounded-lg border bg-background p-0.5 text-[11px]">
                         {(
                           [
@@ -999,9 +1388,6 @@ export function SettingsPage() {
                         ))}
                       </div>
                     </div>
-                    <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      <strong>Important:</strong> <code className="font-mono">BAAI/bge-base-en-v1.5</code> &amp; <code className="font-mono">Snowflake/snowflake-arctic-embed-m-v1.5</code> are <strong>English-only</strong>. For Hindi (हिन्दी), Gujarati (ગુજરાતી), Bengali (বাংলা), Assamese (অসমীয়া) &amp; cross-lingual search across all world languages, use <strong><code className="font-mono">BAAI/bge-m3</code> + <code className="font-mono">BAAI/bge-reranker-v2-m3</code></strong> (Flagship) or <strong><code className="font-mono">intfloat/multilingual-e5-base</code> + <code className="font-mono">jinaai/jina-reranker-v2-base-multilingual</code></strong> (Faster/Lighter).
-                    </p>
                   </div>
 
                   {(['embedding', 'reranker'] as const).map((groupTask) => {
@@ -1100,14 +1486,15 @@ export function SettingsPage() {
                                         </Button>
                                       )}
                                       <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 text-[11px] px-2 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                                         onClick={() => handleDeleteLocalModel(m)}
                                         disabled={deleteLocalModel.isPending}
-                                        title={`Delete ${m.id} from disk`}
+                                        title={`Delete ${m.id} (${m.diskSizeMb} MB) to reclaim disk space`}
                                       >
-                                        <Trash2 className="h-3.5 w-3.5" />
+                                        <Trash2 className="mr-1 h-3 w-3" />
+                                        Delete
                                       </Button>
                                     </>
                                   )}
@@ -1782,12 +2169,12 @@ export function SettingsPage() {
               )}
             </TabsContent>
 
-            {/* ── TAB 4: RAG-ANYTHING PARSER & MULTIMODAL ────────────── */}
-            <TabsContent value="raganything" className="space-y-4">
+            {/* ── TAB 4: ATLAS MULTIMODAL PARSER ─────────────────────── */}
+            <TabsContent value="multimodal" className="space-y-4">
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-sm">Document Parser</CardTitle>
-                  <CardDescription className="text-xs">Configure RAG-Anything document parsing backend</CardDescription>
+                  <CardTitle className="text-sm">Atlas Document Parser</CardTitle>
+                  <CardDescription className="text-xs">Configure the Atlas multimodal document parsing backend</CardDescription>
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
@@ -1839,39 +2226,16 @@ export function SettingsPage() {
               </Card>
             </TabsContent>
 
-            {/* ── TAB 4: APPEARANCE & MAINTENANCE ────────────────────── */}
+            {/* ── TAB 5: APPEARANCE, PERSONALIZATION & MAINTENANCE ───── */}
             <TabsContent value="appearance" className="space-y-4">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-sm">Theme</CardTitle>
-                </CardHeader>
-                <CardContent className="grid grid-cols-3 gap-3">
-                  {(
-                    [
-                      { value: 'light', label: 'Light', icon: Sun },
-                      { value: 'system', label: 'System', icon: Monitor },
-                      { value: 'dark', label: 'Dark', icon: Moon },
-                    ] as const
-                  ).map(({ value, label, icon: Icon }) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setTheme(value as Theme)}
-                      className={cn(
-                        'flex flex-col items-center gap-2 rounded-lg border p-4 text-xs font-medium transition-colors',
-                        theme === value ? 'border-primary bg-secondary text-foreground' : 'hover:bg-muted/50 text-muted-foreground'
-                      )}
-                    >
-                      <Icon className="h-5 w-5" />
-                      {label}
-                    </button>
-                  ))}
-                </CardContent>
-              </Card>
+              <AppearanceStudio />
 
               <Card>
-                <CardHeader>
+                <CardHeader className="pb-3">
                   <CardTitle className="text-sm">Cache Maintenance</CardTitle>
+                  <CardDescription className="text-xs">
+                    Clear the local embedding disk cache if you want fresh vector recomputation.
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <Button

@@ -455,6 +455,7 @@ def create_job(
             """,
             (jid, job_type, title, space_id, initiated_by, total_items, message, now, now),
         )
+    prune_old_jobs()
     return get_job(jid) or {"id": jid}
 
 
@@ -503,6 +504,80 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
         if not r:
             return None
         return _format_job(r)
+
+
+def recover_interrupted_jobs() -> int:
+    """Mark any leftover 'running' jobs from a prior server shutdown/restart as interrupted."""
+    now = _utc_now()
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            UPDATE process_jobs
+            SET status = 'failed',
+                message = 'Interrupted by server restart',
+                error = COALESCE(error, 'Interrupted by server restart'),
+                updated_at = ?,
+                completed_at = ?
+            WHERE status = 'running'
+            """,
+            (now, now),
+        )
+        recovered = int(cur.rowcount or 0)
+    prune_old_jobs()
+    return recovered
+
+
+def prune_old_jobs(keep_finished: int = 50, max_age_days: int = 7) -> int:
+    """Auto-prune old finished jobs so process_jobs never piles up unboundedly."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max_age_days)).isoformat()
+    with get_db() as conn:
+        cur1 = conn.execute(
+            "DELETE FROM process_jobs WHERE status != 'running' AND updated_at < ?",
+            (cutoff,),
+        )
+        cur2 = conn.execute(
+            """
+            DELETE FROM process_jobs
+            WHERE status != 'running'
+              AND id NOT IN (
+                  SELECT id FROM process_jobs
+                  WHERE status != 'running'
+                  ORDER BY updated_at DESC
+                  LIMIT ?
+              )
+            """,
+            (max(1, int(keep_finished)),),
+        )
+        return int((cur1.rowcount or 0) + (cur2.rowcount or 0))
+
+
+def delete_job(job_id: str, username: Optional[str] = None, is_super_admin: bool = False) -> bool:
+    """Delete a single finished (completed/failed) job respecting user ownership."""
+    with get_db() as conn:
+        if is_super_admin:
+            cur = conn.execute(
+                "DELETE FROM process_jobs WHERE id = ? AND status != 'running'",
+                (job_id,),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM process_jobs WHERE id = ? AND status != 'running' AND initiated_by = ?",
+                (job_id, username or ""),
+            )
+        return bool(cur.rowcount and cur.rowcount > 0)
+
+
+def clear_finished_jobs(username: Optional[str] = None, is_super_admin: bool = False) -> int:
+    """Clear all finished (completed/failed) jobs visible to the user (leaves running jobs intact)."""
+    with get_db() as conn:
+        if is_super_admin:
+            cur = conn.execute("DELETE FROM process_jobs WHERE status != 'running'")
+        else:
+            cur = conn.execute(
+                "DELETE FROM process_jobs WHERE status != 'running' AND initiated_by = ?",
+                (username or "",),
+            )
+        return int(cur.rowcount or 0)
 
 
 def list_jobs(limit: int = 25) -> List[Dict[str, Any]]:

@@ -1,4 +1,4 @@
-# Backend dependencies for RAG PWA FastAPI
+# Backend dependencies for Atlas FastAPI
 fastapi==0.112.0
 uvicorn[standard]==0.30.0
 pydantic==2.8.0
@@ -13,6 +13,8 @@ openai==1.37.0
 
 # Embeddings & Reranking
 sentence-transformers==3.0.0
+einops>=0.7.0
+sentencepiece>=0.2.0
 torch==2.4.0 --index-url https://download.pytorch.org/whl/cpu
 
 # Document processing
@@ -24,8 +26,8 @@ diskcache==5.6.0
 # Utilities
 python-dotenv==1.0.0
 
-# ATLAS Dependencies (installed via raganything package)
-# MinerU PDF Parser (installed via raganything: mineru>=3.4.1,<4)
+# Atlas Multimodal & Knowledge Graph Engine dependencies
+# MinerU PDF Parser (mineru>=3.4.1,<4)
 # Docling Parser
 docling==2.15.1
 
@@ -33,7 +35,7 @@ docling==2.15.1
 paddleocr==2.9.0
 paddlepaddle==2.6.2 --index-url https://www.paddlepaddle.org.cn/whl/linux/cpu.html
 
-# LightRAG Knowledge Graph (installed via raganything: lightrag-hku<1.5)
+# Knowledge Graph Engine (lightrag-hku<1.5)
 
 # Audio/Video Processing
 faster-whisper==1.1.1
@@ -49,5 +51,4 @@ pyyaml==6.0.1
 aiofiles==23.2.1
 tqdm==4.66.5
 
-# ATLAS core package (installed separately via editable install)
-# raganything==1.4.5
+# Atlas core multimodal engine package (installed separately via editable install)

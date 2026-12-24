@@ -28,8 +28,10 @@ import {
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   Upload,
 } from 'lucide-react';
+import { BackgroundJobsChip } from '@/components/BackgroundJobsChip';
 import { DocsGuideButton } from '@/components/DocsGuideButton';
 import { PwaInstallButton } from '@/components/PwaInstallControls';
 import { Badge } from '@/components/ui/badge';
@@ -46,6 +48,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   useAdminOverview,
+  useClearFinishedJobs,
   useOptimizeSystem,
   useRevokeSession,
   useStartReingestJob,
@@ -87,6 +90,7 @@ export function AnalyticsPage() {
   const { data: overview, isLoading, isFetching, refetch } = useAdminOverview(true, timeWindow);
   const startReingest = useStartReingestJob();
   const optimizeSystem = useOptimizeSystem();
+  const clearFinishedJobs = useClearFinishedJobs();
   const revokeSession = useRevokeSession();
 
   const [reingestSpace, setReingestSpace] = useState('all');
@@ -173,6 +177,7 @@ export function AnalyticsPage() {
             </Badge>
           )}
 
+          <BackgroundJobsChip />
           <Button variant="outline" size="sm" className="h-8 rounded-xl px-2.5" onClick={() => refetch()} disabled={isFetching}>
             <RefreshCw className={cn('h-3.5 w-3.5 sm:mr-1.5', isFetching && 'animate-spin')} />
             <span className="hidden sm:inline text-xs">Refresh</span>
@@ -770,6 +775,27 @@ export function AnalyticsPage() {
                     <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                     Optimize Cache
                   </Button>
+                  {jobs.some((j) => j.status !== 'running') && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 text-xs rounded-xl text-muted-foreground hover:text-foreground"
+                      disabled={clearFinishedJobs.isPending}
+                      onClick={async () => {
+                        try {
+                          const res = await clearFinishedJobs.mutateAsync();
+                          toast.success(`Cleared ${res.cleared} finished ${res.cleared === 1 ? 'job' : 'jobs'}`);
+                        } catch (err) {
+                          toast.error('Failed to clear jobs', {
+                            description: err instanceof Error ? err.message : 'Error',
+                          });
+                        }
+                      }}
+                    >
+                      <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                      Clear Finished
+                    </Button>
+                  )}
                 </div>
 
                 <div className="space-y-2 max-h-48 overflow-y-auto pt-1">

@@ -165,13 +165,13 @@ async def ingest_files_enhanced(
     embedding_provider: str = "openai",
     progress_callback: Optional[Callable[[IngestionProgress], None]] = None,
     use_atlas: bool = True,
-    use_rag_anything: Optional[bool] = None,
     extract_knowledge_graph: bool = True,
     force_multimodal_reprocess: bool = False,
     llm_model_func: Optional[Callable] = None,
     embedding_func: Optional[Callable] = None,
     vision_model_func: Optional[Callable] = None,
     pipeline: Optional[ATLAspipeline] = None,
+    space_id: str = "general",
 ) -> EnhancedIngestionResult:
     """
     Ingest multiple files using enhanced ATLAS pipeline.
@@ -197,9 +197,6 @@ async def ingest_files_enhanced(
     chunk_size = chunk_size or settings.CHUNK_SIZE
     chunk_overlap = chunk_overlap or settings.CHUNK_OVERLAP
 
-    if use_rag_anything is not None:
-        use_atlas = use_rag_anything
-
     # Create enhanced progress callback
     enhanced_callback = EnhancedProgressCallback(progress_callback)
 
@@ -215,16 +212,19 @@ async def ingest_files_enhanced(
                     vision_model_func=vision_model_func,
                 )
 
-            # Separate plain text/code files (direct insert_content_list) vs rich/multimodal files (parser pipeline)
-            plain_text_exts = {".txt", ".md", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".jsx", ".tsx", ".csv"}
+            # Use Atlas Omni-Parse directly for universal parsing (images, screenshots, scanned PDFs,
+            # Office, MD, HTML, CSV, code) when PARSER_TYPE == "omni" OR for direct text/code files.
+            from rag.omni_parser import parse_any_file
+            plain_text_exts = {".txt", ".md", ".json", ".yaml", ".yml", ".py", ".js", ".ts", ".jsx", ".tsx", ".csv", ".tsv", ".html", ".htm"}
+            use_omni_all = (settings.PARSER_TYPE or "omni").lower() == "omni"
             doc_results: List[DocumentProcessingResult] = []
             rich_files: List[str] = []
 
             for fp in file_paths:
-                if fp.suffix.lower() in plain_text_exts:
+                if use_omni_all or fp.suffix.lower() in plain_text_exts:
                     t0 = time.time()
                     try:
-                        text = fp.read_text(encoding="utf-8", errors="replace")
+                        text, parse_meta = await parse_any_file(fp, parse_method=settings.PARSE_METHOD)
                         if not text.strip():
                             doc_results.append(DocumentProcessingResult(
                                 doc_id="",
@@ -245,20 +245,23 @@ async def ingest_files_enhanced(
                             doc_id=doc_id,
                             file_path=str(fp),
                             success=True,
-                            content_blocks=1,
-                            multimodal_items=0,
+                            content_blocks=max(1, int(parse_meta.get("pages", 1) or 1)),
+                            multimodal_items=int(parse_meta.get("visual_pages", 0) or 0),
                             text_length=len(text),
                             processing_time=time.time() - t0,
                         ))
                     except Exception as e:
-                        logger.error(f"Error inserting plain text {fp}: {e}")
-                        doc_results.append(DocumentProcessingResult(
-                            doc_id="",
-                            file_path=str(fp),
-                            success=False,
-                            processing_time=time.time() - t0,
-                            error=str(e),
-                        ))
+                        logger.error(f"Omni-Parse error on {fp}: {e}")
+                        if use_omni_all and fp.suffix.lower() not in plain_text_exts:
+                            rich_files.append(str(fp))
+                        else:
+                            doc_results.append(DocumentProcessingResult(
+                                doc_id="",
+                                file_path=str(fp),
+                                success=False,
+                                processing_time=time.time() - t0,
+                                error=str(e),
+                            ))
                 else:
                     rich_files.append(str(fp))
 
@@ -291,7 +294,7 @@ async def ingest_files_enhanced(
     # Fallback to standard ingestion
     return await _ingest_files_standard(
         file_paths, doc_type, chunk_size, chunk_overlap, embedding_provider,
-        enhanced_callback, result, start_time
+        enhanced_callback, result, start_time, space_id=space_id
     )
 
 
@@ -304,10 +307,11 @@ async def _ingest_files_standard(
     callback: Optional[EnhancedProgressCallback],
     result: EnhancedIngestionResult,
     start_time: float,
+    space_id: str = "general",
 ) -> EnhancedIngestionResult:
     """Standard ingestion pipeline (fallback)"""
     import time
-    embedder = get_embedding_provider(embedding_provider)
+    from rag import model_router
     vector_store = get_vector_store()
 
     total_files = len(file_paths)
@@ -347,13 +351,15 @@ async def _ingest_files_standard(
             # Create chunks
             from rag.ingestion import create_chunks, generate_source_id
 
+            source_id = generate_source_id(file_path, content)
             chunks = create_chunks(
                 content,
                 {
                     **file_metadata,
-                    "source_id": generate_source_id(file_path, content),
+                    "source_id": source_id,
                     "source_name": file_name,
                     "doc_type": doc_type,
+                    "space_id": space_id,
                     "created_at": datetime.utcnow().isoformat(),
                 },
                 chunk_size,
@@ -368,9 +374,9 @@ async def _ingest_files_standard(
             report_progress(IngestionStage.EMBEDDING, str(file_path), doc_id, (i + 0.6) / total_files,
                 f"Generating embeddings for {file_name}")
 
-            # Generate embeddings
+            # Generate embeddings via active ModelRouter embedding slot
             texts = [c.content for c in chunks]
-            embeddings = embedder.embed(texts)
+            embeddings = model_router.embed_texts_task_sync(texts, input_type="passage")
 
             # Report storing
             report_progress(IngestionStage.STORING, str(file_path), doc_id, (i + 0.9) / total_files,
@@ -384,12 +390,12 @@ async def _ingest_files_standard(
             result.files_processed += 1
             result.chunks_created += len(chunks)
 
-            # Add to document results
+            # Add to document results (use Chroma source_id so metadata/original-file links match)
             result.document_results.append(DocumentProcessingResult(
-                doc_id=doc_id,
+                doc_id=source_id,
                 file_path=str(file_path),
                 success=True,
-                content_blocks=1,
+                content_blocks=len(chunks),
                 text_length=len(content),
             ))
 
@@ -479,13 +485,13 @@ async def ingest_folder_enhanced(
     embedding_provider: str = "openai",
     progress_callback: Optional[Callable[[IngestionProgress], None]] = None,
     use_atlas: bool = True,
-    use_rag_anything: Optional[bool] = None,
     recursive: bool = True,
     file_extensions: Optional[List[str]] = None,
     llm_model_func: Optional[Callable] = None,
     embedding_func: Optional[Callable] = None,
     vision_model_func: Optional[Callable] = None,
     pipeline: Optional[ATLAspipeline] = None,
+    space_id: str = "general",
 ) -> EnhancedIngestionResult:
     """
     Ingest all supported files from a folder.
@@ -541,11 +547,12 @@ async def ingest_folder_enhanced(
         chunk_overlap=chunk_overlap,
         embedding_provider=embedding_provider,
         progress_callback=progress_callback,
-        use_atlas=use_rag_anything if use_rag_anything is not None else use_atlas,
+        use_atlas=use_atlas,
         llm_model_func=llm_model_func,
         embedding_func=embedding_func,
         vision_model_func=vision_model_func,
         pipeline=pipeline,
+        space_id=space_id,
     )
 
 

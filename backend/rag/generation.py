@@ -44,19 +44,30 @@ Follow these guidelines:
             return f"Question: {query}\n\nNo relevant context found."
 
         context_parts = []
+        unique_sources: List[str] = []
         for i, doc in enumerate(context, 1):
             source = doc.get("metadata", {}).get("source_name", f"Document {i}")
+            if source and source not in unique_sources:
+                unique_sources.append(source)
             content = doc.get("content", "")
             context_parts.append(f"[{i}] Source: {source}\n{content}")
 
         context_str = "\n\n---\n\n".join(context_parts)
+        multi_source_hint = ""
+        if len(unique_sources) >= 2:
+            listed = ", ".join(unique_sources[:5])
+            multi_source_hint = (
+                f"\nNote: Excerpts span {len(unique_sources)} distinct documents ({listed}). "
+                "If details, states, or numbers differ across them or the question is ambiguous, "
+                "clearly note the difference with citations and include an `atlas-clarify` block asking which document/scope the user wants to focus on."
+            )
 
         return f"""Context documents:
 {context_str}
 
 Question: {query}
 
-Answer the question using only the provided context. Cite sources as [1], [2], etc."""
+Answer the question using only the provided context. Cite sources as [1], [2], etc.{multi_source_hint}"""
 
     async def generate(
         self,

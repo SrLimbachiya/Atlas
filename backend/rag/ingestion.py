@@ -1,11 +1,12 @@
 """Document ingestion pipeline: parse, chunk, embed, and store documents."""
+import asyncio
 import hashlib
 import logging
 import os
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pypdf
 from pydantic import BaseModel
@@ -63,46 +64,11 @@ def _extract_pdf_with_pypdfium2(file_path: Path) -> Tuple[str, int]:
 
 
 def extract_text_from_file(file_path: Path) -> Tuple[str, Dict[str, Any]]:
-    """Extract Unicode-normalized text content from a file based on extension."""
-    suffix = file_path.suffix.lower()
-    metadata: Dict[str, Any] = {"extension": suffix}
+    """Extract Unicode-normalized text via Atlas Omni-Parse native extractors (PDF, Office, HTML, CSV, MD, code)."""
+    from rag.omni_parser import extract_text_sync
 
     try:
-        if suffix in [".txt", ".md", ".py", ".js", ".ts", ".json", ".yaml", ".yml", ".csv", ".tsv"]:
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read()
-
-        elif suffix == ".pdf":
-            pdfium_text, pdfium_pages = _extract_pdf_with_pypdfium2(file_path)
-            pypdf_text = ""
-            pypdf_pages = 0
-            try:
-                with open(file_path, "rb") as f:
-                    reader = pypdf.PdfReader(f)
-                    pypdf_text = "\n".join(page.extract_text() or "" for page in reader.pages)
-                    pypdf_pages = len(reader.pages)
-            except Exception:
-                pass
-
-            # Prefer PDFium when it yields richer text (especially Indic/CJK CMaps); fallback to pypdf
-            if len(pdfium_text.strip()) >= len(pypdf_text.strip()) * 0.9 and pdfium_text.strip():
-                content = pdfium_text
-                metadata["pages"] = pdfium_pages or pypdf_pages
-                metadata["pdf_extractor"] = "pypdfium2"
-            else:
-                content = pypdf_text or pdfium_text
-                metadata["pages"] = pypdf_pages or pdfium_pages
-                metadata["pdf_extractor"] = "pypdf"
-
-        else:
-            # Try as UTF-8 text
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read()
-
-        content = clean_multilingual_text(content)
-        metadata["file_size"] = file_path.stat().st_size
-        return content, metadata
-
+        return extract_text_sync(file_path)
     except Exception as e:
         logger.error(f"Error extracting text from {file_path}: {e}")
         raise
@@ -263,22 +229,34 @@ async def ingest_files(
     chunk_overlap: Optional[int] = None,
     embedding_provider: str = "openai",
     space_id: str = "general",
+    on_progress: Optional[Callable[[int, int, str, float], None]] = None,
 ) -> IngestionResult:
-    """Ingest multiple files into the vector store."""
+    """Ingest multiple files into the vector store with live stage progress reporting."""
     result = IngestionResult()
 
     chunk_size = chunk_size or settings.CHUNK_SIZE
     chunk_overlap = chunk_overlap or settings.CHUNK_OVERLAP
 
-    embedder = get_embedding_provider(embedding_provider)
+    from rag.omni_parser import parse_any_file
+    from rag import model_router
+
     vector_store = get_vector_store()
+    total = max(len(file_paths), 1)
 
-    for file_path in file_paths:
+    for idx, file_path in enumerate(file_paths):
+        base_pct = (idx / total) * 100.0
+        span = 100.0 / total
         try:
-            logger.info(f"Processing {file_path}")
+            logger.info(f"Processing {file_path} via Atlas Omni-Parse")
+            if on_progress:
+                on_progress(idx, total, f"Parsing {file_path.name} ({idx + 1}/{total})...", base_pct + span * 0.1)
 
-            # Extract text
-            content, file_metadata = extract_text_from_file(file_path)
+            # Universal extraction (PDF, scanned PDF, screenshots, Office, MD, HTML, CSV, code, audio)
+            content, file_metadata = await parse_any_file(
+                file_path,
+                parse_method=settings.PARSE_METHOD,
+                space_id=space_id,
+            )
 
             if not content.strip():
                 result.errors.append(f"{file_path.name}: No text content extracted")
@@ -288,6 +266,8 @@ async def ingest_files(
             source_id = generate_source_id(file_path, content)
 
             # Create chunks
+            if on_progress:
+                on_progress(idx, total, f"Chunking {file_path.name} ({idx + 1}/{total})...", base_pct + span * 0.4)
             chunks = create_chunks(
                 content,
                 {
@@ -306,11 +286,20 @@ async def ingest_files(
                 result.errors.append(f"{file_path.name}: No chunks created")
                 continue
 
-            # Generate embeddings
+            # Generate embeddings via unified Multi-Provider Model Router
             texts = [c.content for c in chunks]
-            embeddings = embedder.embed(texts)
+            if on_progress:
+                on_progress(idx, total, f"Embedding {len(texts)} chunks from {file_path.name}...", base_pct + span * 0.65)
+            embeddings = await asyncio.to_thread(
+                model_router.embed_texts_task_sync,
+                texts,
+                input_type="passage",
+                space_id=space_id,
+            )
 
             # Prepare for vector store
+            if on_progress:
+                on_progress(idx, total, f"Indexing {file_path.name} into vector store...", base_pct + span * 0.9)
             ids = [f"{source_id}_chunk_{i}" for i in range(len(chunks))]
             metadatas = [c.metadata for c in chunks]
 
@@ -319,6 +308,8 @@ async def ingest_files(
 
             result.files_processed += 1
             result.chunks_created += len(chunks)
+            if on_progress:
+                on_progress(idx + 1, total, f"Indexed {file_path.name} ({len(chunks)} chunks)", ((idx + 1) / total) * 100.0)
 
         except Exception as e:
             logger.error(f"Error ingesting {file_path}: {e}")

@@ -1,4 +1,4 @@
-/** Config store for managing model & RAG-Anything parameters */
+/** Config store for managing Atlas model & multimodal parser parameters */
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
@@ -13,14 +13,14 @@ interface ConfigState {
 const defaultConfig: Config = {
   embeddingModel: 'text-embedding-3-small',
   generationModel: 'gpt-4o-mini',
-  rerankerModel: 'cross-encoder/ms-marco-MiniLM-L-6-v2',
+  rerankerModel: 'jinaai/jina-reranker-v2-base-multilingual',
   topK: 10,
   rerankTopK: 5,
   similarityThreshold: 0.0,
   temperature: 0.1,
   maxTokens: 1000,
   streamEnabled: true,
-  parserType: 'mineru',
+  parserType: 'omni',
   parseMethod: 'auto',
   enableImageProcessing: true,
   enableTableProcessing: true,

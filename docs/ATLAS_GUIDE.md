@@ -8,7 +8,7 @@
 
 Atlas runs as two lightweight local services managed by a single cross-platform CLI (`./atlas` on macOS/Linux, `atlas.bat` on Windows):
 
-- **Backend API (`http://localhost:8000`)**: FastAPI server running embedded **LightRAG / RAG-Anything**, **ChromaDB** (vector + BM25 hybrid index), **Local Cross-Encoder** reranker, and **SQLite** (`backend/data/atlas.db`).
+- **Backend API (`http://localhost:8000`)**: FastAPI server running the embedded **Atlas Multimodal & Knowledge Graph Engine**, **ChromaDB** (vector + Unicode multilingual BM25 hybrid index), **Local Multilingual Re-arranger**, and **SQLite** (`backend/data/atlas.db`).
 - **Frontend PWA (`http://localhost:5173`)**: Mobile-first React + TypeScript + shadcn/ui Progressive Web App installable on macOS, Windows, Linux, iOS, and Android.
 
 All persistent data stays inside `backend/data/`:
@@ -57,10 +57,10 @@ Atlas lets you mix different providers per task—or keep everything dead simple
 
 | Task Slot | Required For | What It Does | Can Run Free / Local? |
 | :--- | :--- | :--- | :--- |
-| **Embedding Model** | **Document Ingestion (Required)** & Search | Converts uploaded document chunks and search queries into numerical vectors. | **Yes** — `Local SentenceTransformers` (`all-MiniLM-L6-v2` / `BAAI/bge-small-en-v1.5`) or `Ollama` (`nomic-embed-text`) require **zero API keys**. |
+| **Embedding Model** | **Document Ingestion (Required)** & Search | Converts uploaded document chunks and search queries into numerical vectors (100+ languages). | **Yes** — `Local SentenceTransformers` (default `intfloat/multilingual-e5-base` 768d, or `BAAI/bge-m3`) or `Ollama` require **zero API keys**. |
 | **Chat Model** | **Answering Questions (Required)** & AI Summarizer | Reads retrieved chunks and writes grounded, cited answers and document summaries. | **Yes** — `Ollama` (`llama3.2`, `qwen2.5:7b`) or any 1 cloud key (`OpenAI`, `Gemini`, `Anthropic`, `OpenRouter`). |
 | **Retrieval Model** | **Optional** — Knowledge Graph Ingestion, Query Rewrite & HyDE | Extracts entities/relationships during ATLAS KG ingestion and optionally expands queries. | **Yes** — Can reuse the exact same provider & key as your Chat model. |
-| **Reranker Model** | **Optional (Built-In Local Default)** | Re-orders retrieved chunks for maximum precision before sending context to the Chat model. | **Yes (Default)** — Runs locally with `cross-encoder/ms-marco-MiniLM-L-6-v2` + pure-Python BM25 for free. |
+| **Reranker Model** | **Optional (Built-In Local Default)** | Re-orders retrieved chunks for maximum precision before sending context to the Chat model. | **Yes (Default)** — Runs locally with `jinaai/jina-reranker-v2-base-multilingual` + Unicode BM25 for free. |
 | **Vision (VLM) Model** | **Optional** — Charts, Diagrams & Image Attachments | Visually reads charts, scanned tables, and uploaded images in `VLM Vision` mode. | **Yes** — `Ollama` (`qwen2.5vl`) or your OpenAI / Gemini / Anthropic key. |
 
 ### Have Only One Provider / One API Key?
@@ -81,7 +81,7 @@ Atlas turns uploaded files into an interactive, searchable knowledge library:
 - **Supported Formats**: PDF, Office (`DOCX`, `PPTX`, `XLSX`), Markdown/Text (`MD`, `TXT`), Data/Code (`CSV`, `JSON`, `PY`, `TS`, `YAML`), Images (`PNG`, `JPG`, `WEBP`), Audio, and Video.
 - **Two Ingestion Engines**:
   - **Fast Vector (ChromaDB)**: Needs **only** the Embedding model. Fastest upload, powers Hybrid BM25 + Intelligent Reranking and exact chunk citations.
-  - **ATLAS Knowledge Graph (RAG-Anything / LightRAG)**: Uses Embedding + Retrieval models (plus Vision if enabled) to extract entities, relationships, tables, equations, and figures.
+  - **Atlas Knowledge Graph & Multimodal Pipeline**: Uses Embedding + Retrieval models (plus Vision if enabled) to extract entities, relationships, tables, equations, and figures.
 - **In-App Document Viewer**: Every uploaded file is archived inside its Space so authorized users can view PDFs inline, zoom images, read formatted Markdown or CSV tables, inspect every indexed chunk, and download originals.
 - **Custom Document Tags**: Tag files during upload or inline inside the Document Viewer (e.g., `#policy`, `#payroll`, `#q4-2026`). Filter both the **Documents** library and **Chat** search scope by tag.
 - **One-Click AI Document Summarizer**: Generates and caches an **Executive Summary**, **Key Takeaways**, **Auto-Tags**, and clickable **Suggested Questions** for any document (with a deterministic local extractive fallback when offline).

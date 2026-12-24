@@ -88,19 +88,21 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 class LocalEmbeddingProvider(EmbeddingProvider):
     """Local sentence-transformers embedding provider."""
 
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
-        self.model_name = model_name
+    def __init__(self, model_name: Optional[str] = None):
+        self.model_name = model_name or settings.LOCAL_EMBEDDING_MODEL
         self._model = None
 
     @property
     def model(self):
         if self._model is None:
             from sentence_transformers import SentenceTransformer
-            from rag.local_models import resolve_local_model_source
+            from rag.local_models import require_downloaded_local_model
+            source = require_downloaded_local_model(self.model_name, task_type="embedding")
             needs_remote = any(k in self.model_name.lower() for k in ("jina", "nomic"))
             self._model = SentenceTransformer(
-                resolve_local_model_source(self.model_name),
+                source,
                 trust_remote_code=needs_remote,
+                local_files_only=True,
             )
         return self._model
 

@@ -21,6 +21,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { BackgroundJobsChip } from '@/components/BackgroundJobsChip';
 import { DocsGuideButton } from '@/components/DocsGuideButton';
 import { PwaInstallButton } from '@/components/PwaInstallControls';
 import { Badge } from '@/components/ui/badge';
@@ -272,6 +273,7 @@ export function AdminPage() {
           </p>
         </div>
         <div className="flex items-center gap-1.5">
+          <BackgroundJobsChip />
           <DocsGuideButton />
           <PwaInstallButton />
         </div>

@@ -4,12 +4,14 @@ import base64
 import json
 import logging
 import os
+import shutil
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,7 +25,7 @@ import documents_meta
 import governance
 import telemetry
 from config import persist_env_updates, settings
-from rag import local_models, model_router
+from rag import local_models, model_router, workspace_context
 from rag.embeddings import clear_embedding_cache, get_cache_stats
 from rag.generation import GenerationProvider, test_openai_connection
 from rag.ingestion import ingest_files
@@ -45,7 +47,7 @@ logger = logging.getLogger(__name__)
 
 
 class APIModel(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, protected_namespaces=())
 
 
 # ─── Auth, 2-Tier RBAC & Conflict Schemas ────────────────────────────────
@@ -104,6 +106,13 @@ class ModelRoutingUpdateRequest(APIModel):
 
 class ModelTestRequest(APIModel):
     task_type: str
+
+
+class FetchProviderModelsRequest(APIModel):
+    provider: str
+    task_type: str = "chat"
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
 
 
 class LocalModelDownloadRequest(APIModel):
@@ -294,9 +303,12 @@ class DocumentResponse(APIModel):
 
 
 class IngestResponse(APIModel):
-    files_processed: int
-    chunks_created: int
-    errors: List[str]
+    files_processed: int = 0
+    chunks_created: int = 0
+    errors: List[str] = []
+    job_id: Optional[str] = None
+    status: str = "completed"
+    queued: bool = False
 
 
 class EnhancedIngestRequest(APIModel):
@@ -307,21 +319,25 @@ class EnhancedIngestRequest(APIModel):
     chunk_size: Optional[int] = None
     chunk_overlap: Optional[int] = None
     embedding_provider: str = "openai"
-    use_rag_anything: bool = True
+    use_atlas: bool = True
     extract_knowledge_graph: bool = True
     force_multimodal_reprocess: bool = False
     recursive: bool = True
     file_extensions: Optional[List[str]] = None
+    run_in_background: bool = True
 
 
 class EnhancedIngestResponse(APIModel):
-    files_processed: int
-    chunks_created: int
-    multimodal_items_processed: int
-    knowledge_graph_entities: int
-    errors: List[str]
-    processing_time: float
-    documents: List[dict]
+    files_processed: int = 0
+    chunks_created: int = 0
+    multimodal_items_processed: int = 0
+    knowledge_graph_entities: int = 0
+    errors: List[str] = []
+    processing_time: float = 0.0
+    documents: List[dict] = []
+    job_id: Optional[str] = None
+    status: str = "completed"
+    queued: bool = False
 
 
 class TestConnectionRequest(APIModel):
@@ -352,7 +368,7 @@ class ProcessPreprocessedRequest(APIModel):
     force_multimodal_reprocess: bool = False
 
 
-# ─── Multi-Provider Routed Callbacks for LightRAG / RAG-Anything ─────────
+# ─── Multi-Provider Routed Callbacks for Atlas Knowledge Graph ───────────
 def _has_openai_key() -> bool:
     key = (settings.OPENAI_API_KEY or "").strip()
     return bool(key) and key != "sk-your-key-here"
@@ -529,6 +545,9 @@ async def lifespan(app: FastAPI):
     settings.chroma_path.mkdir(parents=True, exist_ok=True)
     auth.init_auth_db()
     telemetry.init_telemetry_db()
+    recovered = telemetry.recover_interrupted_jobs()
+    if recovered:
+        logger.info(f"Marked {recovered} stale running job(s) from prior session as interrupted")
     model_router.init_model_router_db()
     governance.init_governance_db()
     documents_meta.init_documents_meta_db()
@@ -537,8 +556,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="ATLAS RAG API",
-    description="2-Tier RBAC Multimodal RAG with Multi-Provider Task Routing & Admin Command Center",
+    title="Atlas API",
+    description="Atlas — Local-First 2-Tier RBAC Multimodal AI Knowledge Base & Multi-Provider Model Router",
     version="1.3.0",
     lifespan=lifespan,
 )
@@ -713,6 +732,46 @@ def _build_actionable_insights(
         )
 
     return insights[:4]
+
+
+# ─── User-Visible Active Background Jobs (Top-Right Progress Chip) ───────
+@app.get("/api/jobs/active")
+async def get_active_background_jobs(user: Dict[str, Any] = Depends(auth.get_current_user)):
+    """Return active & recent background jobs (parsing, indexing, embedding, re-ingesting, model downloads)."""
+    all_jobs = telemetry.list_jobs(limit=16)
+    if user.get("isSuperAdmin"):
+        visible = all_jobs
+    else:
+        uname = user.get("username", "")
+        visible = [j for j in all_jobs if j.get("initiatedBy") == uname]
+    running_count = sum(1 for j in visible if j.get("status") == "running")
+    return {
+        "runningCount": running_count,
+        "jobs": visible[:12],
+    }
+
+
+@app.delete("/api/jobs/finished")
+async def clear_finished_background_jobs(user: Dict[str, Any] = Depends(auth.get_current_user)):
+    """Clear all completed/failed background jobs visible to the current user (running jobs are kept)."""
+    cleared = telemetry.clear_finished_jobs(
+        username=user.get("username", ""),
+        is_super_admin=bool(user.get("isSuperAdmin")),
+    )
+    return {"cleared": cleared}
+
+
+@app.delete("/api/jobs/{job_id}")
+async def delete_background_job(job_id: str, user: Dict[str, Any] = Depends(auth.get_current_user)):
+    """Dismiss a single completed/failed background job."""
+    deleted = telemetry.delete_job(
+        job_id,
+        username=user.get("username", ""),
+        is_super_admin=bool(user.get("isSuperAdmin")),
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Finished job not found (or job is still running)")
+    return {"deleted": True, "id": job_id}
 
 
 @app.get("/api/admin/overview")
@@ -914,20 +973,51 @@ async def admin_test_model(
     return await model_router.test_task_connection(req.task_type)
 
 
+@app.post("/api/admin/models/fetch")
+async def admin_fetch_provider_models(
+    req: FetchProviderModelsRequest,
+    user: Dict[str, Any] = Depends(auth.get_current_user),
+):
+    auth.assert_system_permission(user, "manage_settings")
+    return await model_router.fetch_provider_models(
+        provider=req.provider,
+        task_type=req.task_type,
+        api_key=req.api_key,
+        base_url=req.base_url,
+    )
+
+
 # ─── Local Model Manager (Download / Delete / Live Status) ───────────────
 @app.get("/api/admin/local-models")
 async def admin_list_local_models(user: Dict[str, Any] = Depends(auth.get_current_user)):
     auth.assert_system_permission(user, "manage_settings")
     emb = model_router.get_task_config_raw("embedding")
     rr = model_router.get_task_config_raw("reranker")
+    models = local_models.list_local_models(
+        active_embedding_provider=emb["provider"],
+        active_embedding_model=emb["model"],
+        active_reranker_provider=rr["provider"],
+        active_reranker_model=rr["model"],
+    )
+    sys_profile = local_models.get_system_profile()
+    presets = local_models.list_local_model_presets(
+        models,
+        sys_profile,
+        active_embedding_provider=emb["provider"],
+        active_embedding_model=emb["model"],
+        active_reranker_provider=rr["provider"],
+        active_reranker_model=rr["model"],
+    )
     return {
         "modelsDir": str(local_models.models_root_dir()),
-        "models": local_models.list_local_models(
-            active_embedding_provider=emb["provider"],
-            active_embedding_model=emb["model"],
-            active_reranker_provider=rr["provider"],
-            active_reranker_model=rr["model"],
-        ),
+        "systemProfile": sys_profile,
+        "defaultPair": {
+            "embedding": local_models.DEFAULT_LOCAL_EMBEDDING_MODEL,
+            "embeddingDimensions": local_models.DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
+            "reranker": local_models.DEFAULT_LOCAL_RERANKER_MODEL,
+        },
+        "presets": presets,
+        "models": models,
     }
 
 
@@ -975,6 +1065,23 @@ async def admin_delete_local_model(
         return res
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/admin/local-models/all")
+async def admin_delete_all_local_models(
+    user: Dict[str, Any] = Depends(auth.get_current_user),
+):
+    auth.assert_system_permission(user, "manage_settings")
+    res = local_models.delete_all_local_models()
+    governance.record_audit_event(
+        user_id=user["id"],
+        username=user["username"],
+        roles=user.get("roles"),
+        action="local_model_delete_all",
+        status="allowed",
+        details=f"Deleted {res['deletedCount']} local model(s) (freed {res['freedMb']} MB)",
+    )
+    return res
 
 
 @app.post("/api/admin/rerank/test")
@@ -1086,6 +1193,61 @@ async def _run_reingest_job(job_id: str, space_id: str, clear_cache_flag: bool, 
         docs = raw.get("documents") or []
         metas = raw.get("metadatas") or []
 
+        # Probe active embedding dimension so we recreate the ChromaDB collection cleanly if dim changed
+        existing_dim = vs.get_collection_dimension()
+        probe_dim = None
+        if docs:
+            probe_vec = await asyncio.to_thread(
+                model_router.embed_texts_task_sync,
+                [docs[0]],
+                input_type="passage",
+                user_id="admin_job",
+                username=username,
+                space_id=space_id,
+            )
+            probe_dim = len(probe_vec[0]) if probe_vec else None
+
+        if existing_dim and probe_dim and existing_dim != probe_dim:
+            # Must re-embed ALL chunks into a recreated collection with the new dimensionality
+            telemetry.update_job(
+                job_id,
+                total_items=len(ids),
+                progress=15,
+                message=f"Migrating vector index from {existing_dim}d -> {probe_dim}d ({len(ids)} chunks)...",
+            )
+
+            def _on_mig(done: int, tot: int) -> None:
+                pct = 15.0 + (done / max(tot, 1)) * 80.0
+                telemetry.update_job(
+                    job_id,
+                    processed_items=done,
+                    total_items=tot,
+                    progress=pct,
+                    message=f"Migrated {done}/{tot} chunks ({probe_dim}d)",
+                )
+
+            migrated = await asyncio.to_thread(
+                vs.migrate_collection_dimension,
+                lambda batch: model_router.embed_texts_task_sync(
+                    batch,
+                    input_type="passage",
+                    user_id="admin_job",
+                    username=username,
+                    space_id=space_id,
+                ),
+                _on_mig,
+            )
+            reset_all_space_pipelines()
+            telemetry.update_job(
+                job_id,
+                processed_items=migrated,
+                total_items=migrated,
+                progress=100.0,
+                status="completed",
+                message=f"Migrated vector index {existing_dim}d -> {probe_dim}d ({migrated} chunks refreshed)",
+            )
+            return
+
         target_indices = [
             i for i, m in enumerate(metas)
             if space_id == "all" or (m or {}).get("space_id", "general") == space_id
@@ -1109,6 +1271,7 @@ async def _run_reingest_job(job_id: str, space_id: str, clear_cache_flag: bool, 
             new_embeddings = await asyncio.to_thread(
                 model_router.embed_texts_task_sync,
                 batch_docs,
+                input_type="passage",
                 user_id="admin_job",
                 username=username,
                 space_id=space_id,
@@ -1588,10 +1751,22 @@ async def update_config(config: ConfigUpdate, user: Dict[str, Any] = Depends(aut
 
 
 # ─── Multi-Provider Space-Isolated Hybrid Vector Chat ────────────────────
-def _build_rag_messages(query: str, results: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+def _build_rag_messages(
+    query: str,
+    results: List[Dict[str, Any]],
+    *,
+    user: Optional[Dict[str, Any]] = None,
+    allowed_spaces: Optional[List[str]] = None,
+    model_override: Optional[str] = None,
+) -> List[Dict[str, str]]:
     gen = GenerationProvider()
     gov = governance.get_governance_settings()
     sys_prompt = governance.build_effective_system_prompt(gov.get("systemPrompt") or gen.build_system_prompt())
+    if user is not None and allowed_spaces is not None:
+        snapshot = workspace_context.build_live_workspace_snapshot(
+            user, allowed_spaces, active_model_override=model_override
+        )
+        sys_prompt = f"{sys_prompt}\n\n{snapshot}"
     chat_provider = model_router.get_task_config_raw("chat").get("provider", "openai")
 
     user_prompt = gen.build_user_prompt(query, results)
@@ -1705,6 +1880,15 @@ async def _retrieve_and_rerank_vector(
 async def get_chat_models(user: Dict[str, Any] = Depends(auth.get_current_user)):
     """List available chat models for the active provider (accessible to all signed-in users)."""
     return model_router.get_available_chat_models()
+
+
+@app.post("/api/chat/models/refresh")
+async def refresh_chat_models(user: Dict[str, Any] = Depends(auth.get_current_user)):
+    """Live re-fetch all available chat models for the active provider from the chat screen."""
+    res = await model_router.refresh_available_chat_models()
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "Failed to fetch models")
+    return res
 
 
 # ─── Official Project Documentation Reader & Guide Ingestion ─────────────
@@ -1865,8 +2049,9 @@ async def chat(request: ChatRequest, user: Dict[str, Any] = Depends(auth.get_cur
         allowed_doc_ids=allowed_doc_ids,
     )
 
+    is_meta = workspace_context.is_atlas_meta_question(request.query)
     should_fallback, fallback_text = governance.should_trigger_strict_grounding(results)
-    if should_fallback:
+    if should_fallback and not is_meta:
         governance.record_audit_event(
             user_id=user["id"],
             username=user["username"],
@@ -1895,7 +2080,13 @@ async def chat(request: ChatRequest, user: Dict[str, Any] = Depends(auth.get_cur
 
     res = await model_router.call_llm_task(
         "chat",
-        _build_rag_messages(request.query, results),
+        _build_rag_messages(
+            request.query,
+            results,
+            user=user,
+            allowed_spaces=allowed_spaces,
+            model_override=request.model,
+        ),
         user_id=user["id"],
         username=user["username"],
         space_id=request.space_id,
@@ -1964,6 +2155,8 @@ async def chat_stream(request: ChatRequest, user: Dict[str, Any] = Depends(auth.
             return
 
         allowed_doc_ids = _resolve_doc_scope_ids(allowed_spaces, request.document_ids, request.tags)
+        short_model = chat_model_name.split("/")[-1] if chat_model_name else "Atlas"
+        yield f"data: {json.dumps({'type': 'status', 'stage': 'retrieving', 'label': 'Searching & re-ranking sources...', 'detail': ', '.join(allowed_spaces)})}\n\n"
         results, diag = await _retrieve_and_rerank_vector(
             request.query,
             allowed_spaces,
@@ -1976,8 +2169,9 @@ async def chat_stream(request: ChatRequest, user: Dict[str, Any] = Depends(auth.
         for i, r in enumerate(results, 1):
             yield f"data: {json.dumps({'type': 'citation', 'citation': _format_citation(i, r)})}\n\n"
 
+        is_meta = workspace_context.is_atlas_meta_question(request.query)
         should_fallback, fallback_text = governance.should_trigger_strict_grounding(results)
-        if should_fallback:
+        if should_fallback and not is_meta:
             governance.record_audit_event(
                 user_id=user["id"],
                 username=user["username"],
@@ -1996,6 +2190,8 @@ async def chat_stream(request: ChatRequest, user: Dict[str, Any] = Depends(auth.
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
             return
 
+        yield f"data: {json.dumps({'type': 'status', 'stage': 'thinking', 'label': f'Thinking with {short_model}...', 'detail': f'{len(results)} source(s) matched'})}\n\n"
+
         governance.record_audit_event(
             user_id=user["id"],
             username=user["username"],
@@ -2012,7 +2208,13 @@ async def chat_stream(request: ChatRequest, user: Dict[str, Any] = Depends(auth.
 
         async for chunk in model_router.stream_llm_task(
             "chat",
-            _build_rag_messages(request.query, results),
+            _build_rag_messages(
+                request.query,
+                results,
+                user=user,
+                allowed_spaces=allowed_spaces,
+                model_override=request.model,
+            ),
             user_id=user["id"],
             username=user["username"],
             space_id=request.space_id,
@@ -2138,6 +2340,17 @@ async def list_documents(user: Dict[str, Any] = Depends(auth.get_current_user)):
     return enriched
 
 
+# Track active background ingestion threads so heavy parsing/embedding never blocks HTTP requests
+def _spawn_background_task(coro_factory) -> None:
+    def _runner():
+        try:
+            asyncio.run(coro_factory())
+        except Exception as e:
+            logger.error(f"Background ingestion worker failed: {e}")
+
+    threading.Thread(target=_runner, daemon=True).start()
+
+
 @app.post("/api/documents/ingest", response_model=IngestResponse)
 async def ingest_documents(
     files: List[UploadFile] = File(...),
@@ -2147,79 +2360,123 @@ async def ingest_documents(
     chunk_overlap: int = Form(50),
     recursive: bool = Form(False),
     tags: str = Form(""),
+    run_in_background: bool = Form(True),
     user: Dict[str, Any] = Depends(auth.get_current_user),
 ):
     auth.assert_space_access(user, space_id, "upload")
     parsed_tags = _parse_tags_csv(tags)
+    label = files[0].filename if len(files) == 1 else f"{len(files)} files"
     job = telemetry.create_job(
         job_type="ingestion",
-        title=f"Vector ingest ({len(files)} file(s)) -> {space_id}",
+        title=f"Indexing {label} -> {space_id}",
         initiated_by=user["username"],
         space_id=space_id,
         total_items=len(files),
+        message=f"Queued {len(files)} file(s) for background parsing & embedding...",
     )
-    t0 = time.time()
+    staging_dir = settings.upload_path / job["id"]
+    staging_dir.mkdir(parents=True, exist_ok=True)
     saved_paths: List[Path] = []
     archived_by_name: Dict[str, Tuple[str, str]] = {}
-    try:
-        for file in files:
-            safe_name = _safe_upload_filename(file.filename)
-            raw = await file.read()
-            file_path = settings.upload_path / safe_name
-            file_path.write_bytes(raw)
-            saved_paths.append(file_path)
-            archived_by_name[safe_name] = documents_meta.archive_original_file(space_id, safe_name, raw)
+    for file in files:
+        safe_name = _safe_upload_filename(file.filename)
+        raw = await file.read()
+        file_path = staging_dir / safe_name
+        file_path.write_bytes(raw)
+        saved_paths.append(file_path)
+        archived_by_name[safe_name] = documents_meta.archive_original_file(space_id, safe_name, raw)
 
-        emb_cfg = model_router.get_task_config_raw("embedding")
-        result = await ingest_files(
-            saved_paths,
-            doc_type=doc_type,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            embedding_provider="openai" if (emb_cfg["provider"] == "openai" and emb_cfg["apiKey"]) else "local",
-            space_id=space_id,
-        )
-        # Link archived originals & tags to indexed ChromaDB documents
-        for d in get_vector_store().get_all_documents(allowed_space_ids=[space_id]):
-            arch = archived_by_name.get(d["name"])
-            if arch:
-                documents_meta.upsert_document_meta(
-                    d["id"],
-                    space_id,
-                    d["name"],
-                    original_file_path=arch[0],
-                    mime_type=arch[1],
-                    tags=parsed_tags if parsed_tags else None,
+    async def _run_vector_job() -> IngestResponse:
+        t0 = time.time()
+        try:
+            emb_cfg = model_router.get_task_config_raw("embedding")
+
+            def _on_prog(done: int, total: int, msg: str, pct: float) -> None:
+                telemetry.update_job(
+                    job["id"],
+                    processed_items=done,
+                    total_items=total,
+                    progress=min(99.0, max(3.0, pct)),
+                    message=msg,
                 )
-        telemetry.update_job(
-            job["id"],
-            processed_items=result.files_processed,
-            progress=100.0,
-            status="completed",
-            message=f"Indexed {result.files_processed} file(s), {result.chunks_created} chunks",
-        )
-        telemetry.record_usage(
-            user_id=user["id"],
-            username=user["username"],
-            task_type="ingestion",
-            provider=emb_cfg["provider"],
-            model=emb_cfg["model"],
-            total_tokens=result.chunks_created * 100,
-            latency_ms=int((time.time() - t0) * 1000),
-            space_id=space_id,
-        )
+
+            result = await ingest_files(
+                saved_paths,
+                doc_type=doc_type,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                embedding_provider="openai" if (emb_cfg["provider"] == "openai" and emb_cfg["apiKey"]) else "local",
+                space_id=space_id,
+                on_progress=_on_prog,
+            )
+            # Link archived originals & tags to indexed ChromaDB documents
+            for d in get_vector_store().get_all_documents(allowed_space_ids=[space_id]):
+                arch = archived_by_name.get(d["name"])
+                if arch:
+                    documents_meta.upsert_document_meta(
+                        d["id"],
+                        space_id,
+                        d["name"],
+                        original_file_path=arch[0],
+                        mime_type=arch[1],
+                        tags=parsed_tags if parsed_tags else None,
+                    )
+            if result.files_processed == 0 and result.errors:
+                err_txt = "; ".join(result.errors[:2])
+                telemetry.update_job(
+                    job["id"],
+                    processed_items=0,
+                    progress=100.0,
+                    status="failed",
+                    error=err_txt,
+                    message=err_txt,
+                )
+            else:
+                telemetry.update_job(
+                    job["id"],
+                    processed_items=result.files_processed,
+                    progress=100.0,
+                    status="completed",
+                    message=f"Indexed {result.files_processed} file(s) · {result.chunks_created} chunks",
+                )
+            telemetry.record_usage(
+                user_id=user["id"],
+                username=user["username"],
+                task_type="ingestion",
+                provider=emb_cfg["provider"],
+                model=emb_cfg["model"],
+                total_tokens=result.chunks_created * 100,
+                latency_ms=int((time.time() - t0) * 1000),
+                space_id=space_id,
+            )
+            return IngestResponse(
+                files_processed=result.files_processed,
+                chunks_created=result.chunks_created,
+                errors=result.errors,
+                job_id=job["id"],
+                status="completed",
+                queued=False,
+            )
+        except Exception as e:
+            telemetry.update_job(job["id"], status="failed", error=str(e), message=str(e))
+            if not run_in_background:
+                raise
+            return IngestResponse(files_processed=0, chunks_created=0, errors=[str(e)], job_id=job["id"], status="failed")
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+    if run_in_background:
+        _spawn_background_task(_run_vector_job)
         return IngestResponse(
-            files_processed=result.files_processed,
-            chunks_created=result.chunks_created,
-            errors=result.errors,
+            files_processed=0,
+            chunks_created=0,
+            errors=[],
+            job_id=job["id"],
+            status="running",
+            queued=True,
         )
-    except Exception as e:
-        telemetry.update_job(job["id"], status="failed", error=str(e), message=str(e))
-        raise
-    finally:
-        for path in saved_paths:
-            if path.exists():
-                path.unlink()
+
+    return await _run_vector_job()
 
 
 @app.post("/api/documents/ingest-enhanced", response_model=EnhancedIngestResponse)
@@ -2229,92 +2486,128 @@ async def ingest_documents_enhanced(
     doc_type: str = Form("reference"),
     chunk_size: int = Form(500),
     chunk_overlap: int = Form(50),
-    use_rag_anything: bool = Form(True),
+    use_atlas: bool = Form(True),
     extract_knowledge_graph: bool = Form(True),
     force_multimodal_reprocess: bool = Form(False),
     tags: str = Form(""),
+    run_in_background: bool = Form(True),
     user: Dict[str, Any] = Depends(auth.get_current_user),
 ):
     auth.assert_space_access(user, space_id, "upload")
     parsed_tags = _parse_tags_csv(tags)
+    label = files[0].filename if len(files) == 1 else f"{len(files)} files"
     job = telemetry.create_job(
         job_type="ingestion",
-        title=f"ATLAS KG ingest ({len(files)} file(s)) -> {space_id}",
+        title=f"Parsing & KG indexing {label} -> {space_id}",
         initiated_by=user["username"],
         space_id=space_id,
         total_items=len(files),
+        message=f"Queued {len(files)} file(s) for background multimodal parsing & indexing...",
     )
-    t0 = time.time()
+    staging_dir = settings.upload_path / job["id"]
+    staging_dir.mkdir(parents=True, exist_ok=True)
     saved_paths: List[Path] = []
     archived_by_name: Dict[str, Tuple[str, str]] = {}
-    try:
-        for file in files:
-            safe_name = _safe_upload_filename(file.filename)
-            raw = await file.read()
-            file_path = settings.upload_path / safe_name
-            file_path.write_bytes(raw)
-            saved_paths.append(file_path)
-            archived_by_name[safe_name] = documents_meta.archive_original_file(space_id, safe_name, raw)
+    for file in files:
+        safe_name = _safe_upload_filename(file.filename)
+        raw = await file.read()
+        file_path = staging_dir / safe_name
+        file_path.write_bytes(raw)
+        saved_paths.append(file_path)
+        archived_by_name[safe_name] = documents_meta.archive_original_file(space_id, safe_name, raw)
 
-        pipeline = _pipeline_for_space(space_id)
-        emb_cfg = model_router.get_task_config_raw("embedding")
-        result = await ingest_files_enhanced(
-            file_paths=saved_paths,
-            doc_type=doc_type,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            embedding_provider="openai" if (emb_cfg["provider"] == "openai" and emb_cfg["apiKey"]) else "local",
-            use_atlas=use_rag_anything,
-            extract_knowledge_graph=extract_knowledge_graph,
-            force_multimodal_reprocess=force_multimodal_reprocess,
-            pipeline=pipeline,
-        )
-        for doc_info in result.to_dict().get("documents", []):
-            dname = doc_info.get("name") or ""
-            did = doc_info.get("id") or ""
-            arch = archived_by_name.get(dname)
-            if did:
-                documents_meta.upsert_document_meta(
-                    did,
-                    space_id,
-                    dname,
-                    original_file_path=arch[0] if arch else None,
-                    mime_type=arch[1] if arch else None,
-                    tags=parsed_tags if parsed_tags else None,
+    async def _run_enhanced_job() -> EnhancedIngestResponse:
+        t0 = time.time()
+        try:
+            pipeline = _pipeline_for_space(space_id)
+            emb_cfg = model_router.get_task_config_raw("embedding")
+            telemetry.update_job(
+                job["id"],
+                progress=12.0,
+                message=f"Parsing {label} with Atlas Omni-Parse...",
+            )
+
+            def _on_stage(prog) -> None:
+                pct = max(12.0, min(95.0, float(getattr(prog, "progress", 0.25)) * 85.0 + 10.0))
+                stage_msg = getattr(prog, "message", "") or f"{getattr(prog, 'stage', 'Processing')}..."
+                telemetry.update_job(job["id"], progress=pct, message=stage_msg)
+
+            result = await ingest_files_enhanced(
+                file_paths=saved_paths,
+                doc_type=doc_type,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                embedding_provider="openai" if (emb_cfg["provider"] == "openai" and emb_cfg["apiKey"]) else "local",
+                progress_callback=_on_stage,
+                use_atlas=use_atlas,
+                extract_knowledge_graph=extract_knowledge_graph,
+                force_multimodal_reprocess=force_multimodal_reprocess,
+                pipeline=pipeline,
+                space_id=space_id,
+            )
+            for doc_info in result.to_dict().get("documents", []):
+                dname = Path(doc_info.get("file_path") or doc_info.get("name") or "").name
+                did = doc_info.get("doc_id") or doc_info.get("id") or ""
+                arch = archived_by_name.get(dname)
+                if did:
+                    documents_meta.upsert_document_meta(
+                        did,
+                        space_id,
+                        dname,
+                        original_file_path=arch[0] if arch else None,
+                        mime_type=arch[1] if arch else None,
+                        tags=parsed_tags if parsed_tags else None,
+                    )
+            if result.files_processed == 0 and result.errors:
+                err_txt = "; ".join(result.errors[:2])
+                telemetry.update_job(job["id"], progress=100.0, status="failed", error=err_txt, message=err_txt)
+            else:
+                telemetry.update_job(
+                    job["id"],
+                    processed_items=result.files_processed,
+                    progress=100.0,
+                    status="completed",
+                    message=f"Indexed {result.files_processed} file(s) · {result.chunks_created} chunks · {result.knowledge_graph_entities} entities",
                 )
-        telemetry.update_job(
-            job["id"],
-            processed_items=result.files_processed,
-            progress=100.0,
-            status="completed",
-            message=f"Indexed {result.files_processed} file(s), {result.chunks_created} chunks, {result.knowledge_graph_entities} entities",
-        )
-        telemetry.record_usage(
-            user_id=user["id"],
-            username=user["username"],
-            task_type="ingestion",
-            provider=emb_cfg["provider"],
-            model=emb_cfg["model"],
-            total_tokens=result.chunks_created * 120,
-            latency_ms=int((time.time() - t0) * 1000),
-            space_id=space_id,
-        )
+            telemetry.record_usage(
+                user_id=user["id"],
+                username=user["username"],
+                task_type="ingestion",
+                provider=emb_cfg["provider"],
+                model=emb_cfg["model"],
+                total_tokens=result.chunks_created * 120,
+                latency_ms=int((time.time() - t0) * 1000),
+                space_id=space_id,
+            )
+            return EnhancedIngestResponse(
+                files_processed=result.files_processed,
+                chunks_created=result.chunks_created,
+                multimodal_items_processed=result.multimodal_items_processed,
+                knowledge_graph_entities=result.knowledge_graph_entities,
+                errors=result.errors,
+                processing_time=result.processing_time,
+                documents=result.to_dict()["documents"],
+                job_id=job["id"],
+                status="completed",
+                queued=False,
+            )
+        except Exception as e:
+            telemetry.update_job(job["id"], status="failed", error=str(e), message=str(e))
+            if not run_in_background:
+                raise
+            return EnhancedIngestResponse(errors=[str(e)], job_id=job["id"], status="failed")
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+    if run_in_background:
+        _spawn_background_task(_run_enhanced_job)
         return EnhancedIngestResponse(
-            files_processed=result.files_processed,
-            chunks_created=result.chunks_created,
-            multimodal_items_processed=result.multimodal_items_processed,
-            knowledge_graph_entities=result.knowledge_graph_entities,
-            errors=result.errors,
-            processing_time=result.processing_time,
-            documents=result.to_dict()["documents"],
+            job_id=job["id"],
+            status="running",
+            queued=True,
         )
-    except Exception as e:
-        telemetry.update_job(job["id"], status="failed", error=str(e), message=str(e))
-        raise
-    finally:
-        for path in saved_paths:
-            if path.exists():
-                path.unlink()
+
+    return await _run_enhanced_job()
 
 
 @app.post("/api/documents/ingest-folder", response_model=EnhancedIngestResponse)
@@ -2331,36 +2624,63 @@ async def ingest_folder(request: EnhancedIngestRequest, user: Dict[str, Any] = D
         title=f"Folder ingest ({folder_path.name}) -> {request.space_id}",
         initiated_by=user["username"],
         space_id=request.space_id,
+        message=f"Scanning & parsing folder '{folder_path.name}' in background...",
     )
-    pipeline = _pipeline_for_space(request.space_id)
-    result = await ingest_folder_enhanced(
-        folder_path=folder_path,
-        doc_type=request.doc_type,
-        chunk_size=request.chunk_size,
-        chunk_overlap=request.chunk_overlap,
-        embedding_provider="openai" if _has_openai_key() else "local",
-        use_atlas=request.use_rag_anything,
-        recursive=request.recursive,
-        file_extensions=request.file_extensions,
-        pipeline=pipeline,
-    )
-    telemetry.update_job(
-        job["id"],
-        processed_items=result.files_processed,
-        total_items=result.files_processed,
-        progress=100.0,
-        status="completed",
-        message=f"Indexed {result.files_processed} files from {folder_path.name}",
-    )
-    return EnhancedIngestResponse(
-        files_processed=result.files_processed,
-        chunks_created=result.chunks_created,
-        multimodal_items_processed=result.multimodal_items_processed,
-        knowledge_graph_entities=result.knowledge_graph_entities,
-        errors=result.errors,
-        processing_time=result.processing_time,
-        documents=result.to_dict()["documents"],
-    )
+
+    async def _run_folder_job() -> EnhancedIngestResponse:
+        try:
+            pipeline = _pipeline_for_space(request.space_id)
+            telemetry.update_job(job["id"], progress=10.0, message=f"Scanning & parsing files in {folder_path.name}...")
+
+            def _on_stage(prog) -> None:
+                pct = max(10.0, min(95.0, float(getattr(prog, "progress", 0.25)) * 85.0 + 10.0))
+                stage_msg = getattr(prog, "message", "") or f"Indexing {folder_path.name}..."
+                telemetry.update_job(job["id"], progress=pct, message=stage_msg)
+
+            result = await ingest_folder_enhanced(
+                folder_path=folder_path,
+                doc_type=request.doc_type,
+                chunk_size=request.chunk_size,
+                chunk_overlap=request.chunk_overlap,
+                embedding_provider="openai" if _has_openai_key() else "local",
+                progress_callback=_on_stage,
+                use_atlas=request.use_atlas,
+                recursive=request.recursive,
+                file_extensions=request.file_extensions,
+                pipeline=pipeline,
+                space_id=request.space_id,
+            )
+            telemetry.update_job(
+                job["id"],
+                processed_items=result.files_processed,
+                total_items=max(result.files_processed, 1),
+                progress=100.0,
+                status="completed",
+                message=f"Indexed {result.files_processed} file(s) from {folder_path.name} · {result.chunks_created} chunks",
+            )
+            return EnhancedIngestResponse(
+                files_processed=result.files_processed,
+                chunks_created=result.chunks_created,
+                multimodal_items_processed=result.multimodal_items_processed,
+                knowledge_graph_entities=result.knowledge_graph_entities,
+                errors=result.errors,
+                processing_time=result.processing_time,
+                documents=result.to_dict()["documents"],
+                job_id=job["id"],
+                status="completed",
+                queued=False,
+            )
+        except Exception as e:
+            telemetry.update_job(job["id"], status="failed", error=str(e), message=str(e))
+            if not request.run_in_background:
+                raise
+            return EnhancedIngestResponse(errors=[str(e)], job_id=job["id"], status="failed")
+
+    if request.run_in_background:
+        _spawn_background_task(_run_folder_job)
+        return EnhancedIngestResponse(job_id=job["id"], status="running", queued=True)
+
+    return await _run_folder_job()
 
 
 @app.post("/api/documents/ingest-files", response_model=EnhancedIngestResponse)
@@ -2373,27 +2693,68 @@ async def ingest_file_paths(request: EnhancedIngestRequest, user: Dict[str, Any]
         if not fp.exists():
             raise HTTPException(status_code=400, detail=f"File not found: {fp}")
 
-    pipeline = _pipeline_for_space(request.space_id)
-    result = await ingest_files_enhanced(
-        file_paths=file_paths,
-        doc_type=request.doc_type,
-        chunk_size=request.chunk_size,
-        chunk_overlap=request.chunk_overlap,
-        embedding_provider="openai" if _has_openai_key() else "local",
-        use_atlas=request.use_rag_anything,
-        extract_knowledge_graph=request.extract_knowledge_graph,
-        force_multimodal_reprocess=request.force_multimodal_reprocess,
-        pipeline=pipeline,
+    job = telemetry.create_job(
+        job_type="ingestion",
+        title=f"File paths ingest ({len(file_paths)} file(s)) -> {request.space_id}",
+        initiated_by=user["username"],
+        space_id=request.space_id,
+        total_items=len(file_paths),
+        message=f"Queued {len(file_paths)} file(s) for background parsing & indexing...",
     )
-    return EnhancedIngestResponse(
-        files_processed=result.files_processed,
-        chunks_created=result.chunks_created,
-        multimodal_items_processed=result.multimodal_items_processed,
-        knowledge_graph_entities=result.knowledge_graph_entities,
-        errors=result.errors,
-        processing_time=result.processing_time,
-        documents=result.to_dict()["documents"],
-    )
+
+    async def _run_paths_job() -> EnhancedIngestResponse:
+        try:
+            pipeline = _pipeline_for_space(request.space_id)
+            telemetry.update_job(job["id"], progress=10.0, message=f"Parsing {len(file_paths)} file(s)...")
+
+            def _on_stage(prog) -> None:
+                pct = max(10.0, min(95.0, float(getattr(prog, "progress", 0.25)) * 85.0 + 10.0))
+                stage_msg = getattr(prog, "message", "") or "Processing files..."
+                telemetry.update_job(job["id"], progress=pct, message=stage_msg)
+
+            result = await ingest_files_enhanced(
+                file_paths=file_paths,
+                doc_type=request.doc_type,
+                chunk_size=request.chunk_size,
+                chunk_overlap=request.chunk_overlap,
+                embedding_provider="openai" if _has_openai_key() else "local",
+                progress_callback=_on_stage,
+                use_atlas=request.use_atlas,
+                extract_knowledge_graph=request.extract_knowledge_graph,
+                force_multimodal_reprocess=request.force_multimodal_reprocess,
+                pipeline=pipeline,
+                space_id=request.space_id,
+            )
+            telemetry.update_job(
+                job["id"],
+                processed_items=result.files_processed,
+                progress=100.0,
+                status="completed",
+                message=f"Indexed {result.files_processed} file(s) · {result.chunks_created} chunks",
+            )
+            return EnhancedIngestResponse(
+                files_processed=result.files_processed,
+                chunks_created=result.chunks_created,
+                multimodal_items_processed=result.multimodal_items_processed,
+                knowledge_graph_entities=result.knowledge_graph_entities,
+                errors=result.errors,
+                processing_time=result.processing_time,
+                documents=result.to_dict()["documents"],
+                job_id=job["id"],
+                status="completed",
+                queued=False,
+            )
+        except Exception as e:
+            telemetry.update_job(job["id"], status="failed", error=str(e), message=str(e))
+            if not request.run_in_background:
+                raise
+            return EnhancedIngestResponse(errors=[str(e)], job_id=job["id"], status="failed")
+
+    if request.run_in_background:
+        _spawn_background_task(_run_paths_job)
+        return EnhancedIngestResponse(job_id=job["id"], status="running", queued=True)
+
+    return await _run_paths_job()
 
 
 @app.get("/api/documents/{document_id}/chunks")
@@ -2720,31 +3081,102 @@ async def _execute_atlas_query_across_spaces(
     user: Dict[str, Any],
     model_override: Optional[str] = None,
     allowed_doc_ids: Optional[List[str]] = None,
+    on_status: Optional[Callable[[str, str, str], Awaitable[None]]] = None,
+    on_token: Optional[Callable[[str], Awaitable[None]]] = None,
+    on_citations: Optional[Callable[[List[Dict[str, Any]]], Awaitable[None]]] = None,
 ) -> Dict[str, Any]:
+    async def emit_status(stage: str, label: str, detail: str = "") -> None:
+        if on_status:
+            try:
+                await on_status(stage, label, detail)
+            except Exception:
+                pass
+
+    chat_cfg_preview = model_router.get_task_config_raw("vision" if vlm_enhanced else "chat")
+    active_model_name = model_override or chat_cfg_preview["model"]
+    short_model_name = active_model_name.split("/")[-1] if active_model_name else "Atlas"
+
+    is_meta = workspace_context.is_atlas_meta_question(query)
+    await emit_status("retrieving", "Searching authorized spaces...", ", ".join(space_ids))
     populated_spaces = [sid for sid in space_ids if len(_pipeline_for_space(sid).list_documents()) > 0]
     citations = _extract_kg_citations(query, space_ids, allowed_doc_ids=allowed_doc_ids, top_k=5)
-    if not populated_spaces:
-        # Seamless fallback: if user uploaded docs to Fast Vector (ChromaDB) rather than LightRAG, answer using Hybrid Vector!
+    if is_meta or not populated_spaces:
+        # Answer directly via Hybrid Vector + Live Atlas Workspace Snapshot (handles both ChromaDB docs and Atlas meta/settings questions!)
+        vec_results: List[Dict[str, Any]] = []
         if citations or get_vector_store().get_all_documents(allowed_space_ids=space_ids):
+            await emit_status("reranking", "Re-ranking matching passages...", ", ".join(space_ids))
             vec_results, diag = await _retrieve_and_rerank_vector(
                 query, space_ids, user, space_ids[0], allowed_doc_ids=allowed_doc_ids
             )
-            if vec_results:
-                res = await model_router.call_llm_task(
+        if vec_results or is_meta:
+            formatted_cits = [_format_citation(i, r) for i, r in enumerate(vec_results, 1)]
+            if formatted_cits and on_citations:
+                await on_citations(formatted_cits)
+            detail_msg = (
+                "Live workspace snapshot"
+                if is_meta and not formatted_cits
+                else f"{len(formatted_cits)} source{'s' if len(formatted_cits) != 1 else ''} + live workspace"
+                if is_meta
+                else f"{len(formatted_cits)} source{'s' if len(formatted_cits) != 1 else ''} matched"
+            )
+            await emit_status("thinking", f"Thinking with {short_model_name}...", detail_msg)
+            rag_msgs = _build_rag_messages(
+                query,
+                vec_results,
+                user=user,
+                allowed_spaces=space_ids,
+                model_override=model_override,
+            )
+            if on_token:
+                chunks_acc: List[str] = []
+                async for ev in model_router.stream_llm_task(
                     "chat",
-                    _build_rag_messages(query, vec_results),
+                    rag_msgs,
                     user_id=user["id"],
                     username=user["username"],
                     space_id=space_ids[0],
                     model_override=model_override,
-                )
+                ):
+                    if isinstance(ev, dict):
+                        ev_type = ev.get("type")
+                        if ev_type == "content" and isinstance(ev.get("content"), str):
+                            chunks_acc.append(ev["content"])
+                            await on_token(ev["content"])
+                        elif ev_type == "status" and ev.get("label"):
+                            await emit_status(
+                                str(ev.get("stage") or "thinking"),
+                                str(ev.get("label")),
+                                str(ev.get("detail") or ""),
+                            )
+                        elif ev_type == "error":
+                            raise RuntimeError(ev.get("error") or "LLM streaming failed")
+                    elif isinstance(ev, str):
+                        chunks_acc.append(ev)
+                        await on_token(ev)
                 return {
-                    "response": res["content"],
-                    "citations": [_format_citation(i, r) for i, r in enumerate(vec_results, 1)],
+                    "response": "".join(chunks_acc),
+                    "citations": formatted_cits,
                     "multimodal_context": [],
                     "vision_input_images": [],
                     "queried_spaces": space_ids,
+                    "streamed": True,
                 }
+
+            res = await model_router.call_llm_task(
+                "chat",
+                rag_msgs,
+                user_id=user["id"],
+                username=user["username"],
+                space_id=space_ids[0],
+                model_override=model_override,
+            )
+            return {
+                "response": res["content"],
+                "citations": formatted_cits,
+                "multimodal_context": [],
+                "vision_input_images": [],
+                "queried_spaces": space_ids,
+            }
         return {
             "response": "No indexed documents were found in the Knowledge Spaces you have access to.",
             "citations": [],
@@ -2753,6 +3185,16 @@ async def _execute_atlas_query_across_spaces(
             "queried_spaces": [],
         }
 
+    # Include live RBAC workspace snapshot in KG system prompt as well
+    snapshot_block = workspace_context.build_live_workspace_snapshot(
+        user, space_ids, active_model_override=model_override
+    )
+    system_prompt = f"{system_prompt}\n\n{snapshot_block}" if system_prompt else snapshot_block
+
+    if citations and on_citations:
+        await on_citations(citations)
+
+    await emit_status("retrieving", "Refining query for Knowledge Graph...", ", ".join(populated_spaces))
     search_query = await model_router.enhance_query_for_retrieval(
         query, user_id=user["id"], username=user["username"], space_id=populated_spaces[0]
     )
@@ -2773,6 +3215,11 @@ async def _execute_atlas_query_across_spaces(
     try:
         for sid in populated_spaces:
             t0 = time.time()
+            await emit_status(
+                "thinking",
+                f"Thinking with {short_model_name}...",
+                f"Querying {sid} ({mode.upper()})",
+            )
             pipeline = _pipeline_for_space(sid)
             await pipeline._ensure_lightrag_initialized()
             result = await pipeline.query(
@@ -2926,19 +3373,58 @@ async def query_rag_stream(request: ChatRequest, user: Dict[str, Any] = Depends(
 
             allowed_doc_ids = _resolve_doc_scope_ids(allowed_spaces, request.document_ids, request.tags)
             effective_sys_prompt = governance.build_effective_system_prompt(request.system_prompt)
-            res = await _execute_atlas_query_across_spaces(
-                query=request.query,
-                space_ids=allowed_spaces,
-                mode=request.mode or "mix",
-                system_prompt=effective_sys_prompt,
-                vlm_enhanced=bool(request.vlm_enhanced),
-                user=user,
-                model_override=request.model,
-                allowed_doc_ids=allowed_doc_ids,
-            )
+            queue: asyncio.Queue = asyncio.Queue()
+            emitted_citations = False
+
+            async def _on_status(stage: str, label: str, detail: str = "") -> None:
+                await queue.put({"type": "status", "stage": stage, "label": label, "detail": detail})
+
+            async def _on_token(tok: str) -> None:
+                await queue.put({"type": "content", "content": tok})
+
+            async def _on_citations(cits: List[Dict[str, Any]]) -> None:
+                nonlocal emitted_citations
+                if emitted_citations:
+                    return
+                emitted_citations = True
+                for cit in cits:
+                    await queue.put({"type": "citation", "citation": cit})
+
+            async def _runner() -> None:
+                try:
+                    res = await _execute_atlas_query_across_spaces(
+                        query=request.query,
+                        space_ids=allowed_spaces,
+                        mode=request.mode or "mix",
+                        system_prompt=effective_sys_prompt,
+                        vlm_enhanced=bool(request.vlm_enhanced),
+                        user=user,
+                        model_override=request.model,
+                        allowed_doc_ids=allowed_doc_ids,
+                        on_status=_on_status,
+                        on_token=_on_token,
+                        on_citations=_on_citations,
+                    )
+                    await queue.put({"type": "_result", "result": res})
+                except Exception as exc:
+                    await queue.put({"type": "_error", "error": str(exc)})
+
+            runner_task = asyncio.create_task(_runner())
+            res = None
+            while True:
+                item = await queue.get()
+                if item.get("type") == "_result":
+                    res = item["result"]
+                    break
+                if item.get("type") == "_error":
+                    raise RuntimeError(item["error"])
+                yield f"data: {json.dumps(item)}\n\n"
+            await runner_task
+
             citations = res.get("citations") or []
-            for cit in citations:
-                yield f"data: {json.dumps({'type': 'citation', 'citation': cit})}\n\n"
+            if not emitted_citations:
+                for cit in citations:
+                    yield f"data: {json.dumps({'type': 'citation', 'citation': cit})}\n\n"
 
             governance.record_audit_event(
                 user_id=user["id"],
@@ -2959,9 +3445,10 @@ async def query_rag_stream(request: ChatRequest, user: Dict[str, Any] = Depends(
                 yield f"data: {json.dumps({'type': 'vision_images', 'visionInputImages': res['vision_input_images']})}\n\n"
 
             text = res["response"]
-            for i in range(0, len(text), 28):
-                yield f"data: {json.dumps({'type': 'content', 'content': text[i:i+28]})}\n\n"
-                await asyncio.sleep(0.01)
+            if not res.get("streamed"):
+                for i in range(0, len(text), 28):
+                    yield f"data: {json.dumps({'type': 'content', 'content': text[i:i+28]})}\n\n"
+                    await asyncio.sleep(0.01)
 
             yield f"data: {json.dumps({'type': 'metadata', 'metadata': {'model': active_model, 'provider': chat_cfg['provider'], 'tokens': len(text.split()), 'latencyMs': int((time.time() - t0) * 1000), 'mode': request.mode or 'mix', 'spaces': res['queried_spaces']}})}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"

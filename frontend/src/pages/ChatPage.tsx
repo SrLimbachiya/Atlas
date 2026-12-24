@@ -2,16 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import DOMPurify from 'dompurify';
-import { marked } from 'marked';
 import { toast } from 'sonner';
 import {
   AlertCircle,
   ArrowUp,
-  BookOpen,
+  AtSign,
   Check,
   ChevronDown,
-  ChevronRight,
   Compass,
   Copy,
   Cpu,
@@ -29,6 +26,7 @@ import {
   MessageSquarePlus,
   Network,
   Paperclip,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -41,9 +39,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { AtlasLogo } from '@/components/AtlasLogo';
+import { BackgroundJobsChip } from '@/components/BackgroundJobsChip';
 import { DocsGuideButton } from '@/components/DocsGuideButton';
 import { DocumentViewerSheet } from '@/components/DocumentViewerSheet';
 import { PwaInstallButton } from '@/components/PwaInstallControls';
+import { RichAnswerRenderer } from '@/components/RichAnswerRenderer';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -77,11 +77,13 @@ import {
   useDocuments,
   useQueryMultimodalUpload,
   useQueryRAG,
+  useRefreshChatModels,
   useSubmitFeedback,
 } from '@/lib/api';
+import { CHAT_WIDTH_CLASSES } from '@/lib/appearance';
 import type { Citation, Message, QueryMode } from '@/lib/types';
 import { cn, formatNumber, formatRelativeTime } from '@/lib/utils';
-import { useAuthStore, useConfigStore } from '@/stores';
+import { useAuthStore, useConfigStore, useUIStore } from '@/stores';
 
 interface QueryModeGuide {
   value: QueryMode;
@@ -172,56 +174,322 @@ const FEEDBACK_REASONS = [
   { id: 'wrong_scope', label: 'Wrong space/scope' },
 ];
 
-function renderSafeMarkdown(content: string, citations?: Citation[]): string {
-  const rawHtml = marked.parse(content || '', { breaks: true });
-  let safe = DOMPurify.sanitize(typeof rawHtml === 'string' ? rawHtml : '');
-  if (citations && citations.length > 0) {
-    const validIndices = new Set(citations.map((c) => c.index));
-    safe = safe.replace(/\[(\d+)\]/g, (match, numStr) => {
-      const num = Number(numStr);
-      if (!validIndices.has(num)) return match;
-      return `<button type="button" data-cite-idx="${num}" class="inline-flex items-center align-baseline mx-0.5 px-1.5 py-0 rounded bg-primary/15 text-primary hover:bg-primary hover:text-primary-foreground font-mono text-[11px] font-semibold cursor-pointer transition-colors" title="Inspect source [${num}]">[${num}]</button>`;
-    });
-  }
-  return safe;
-}
-
-function CitationChip({
-  citation,
-  onInspect,
+function ThinkingIndicator({
+  step,
+  history,
+  startedAt,
 }: {
-  citation: Citation;
-  onInspect: (citation: Citation) => void;
+  step?: { stage: string; label: string; detail?: string };
+  history?: Array<{ stage: string; label: string; detail?: string }>;
+  startedAt: string;
 }) {
-  const headlineScore =
-    typeof citation.finalScore === 'number' && citation.finalScore > 0
-      ? citation.finalScore
-      : typeof citation.rerankScore === 'number' && citation.rerankScore > 0
-        ? citation.rerankScore
-        : citation.similarity;
-  const headlineLabel =
-    typeof citation.finalScore === 'number' && citation.finalScore > 0 ? 'Match' : 'Vec';
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const origin = new Date(startedAt).getTime() || Date.now();
+    const tick = () => setElapsedSec(Math.max(0, (Date.now() - origin) / 1000));
+    tick();
+    const id = window.setInterval(tick, 100);
+    return () => window.clearInterval(id);
+  }, [startedAt]);
+
+  const active = step || { stage: 'retrieving', label: 'Searching authorized spaces...' };
+  const isSearch = active.stage === 'retrieving';
+  const completedSteps = (history || []).filter((h) => h.label !== active.label);
 
   return (
-    <button
-      type="button"
-      onClick={() => onInspect(citation)}
-      className="w-full text-left flex items-center gap-2 rounded-lg border bg-card hover:bg-muted/50 px-2.5 py-2 text-xs transition-colors"
-    >
-      <Badge variant="secondary" className="font-mono text-[10px] px-1.5 py-0 shrink-0">
-        [{citation.index}]
-      </Badge>
-      <span className="font-medium truncate flex-1">{citation.source}</span>
-      {citation.spaceId && (
-        <Badge variant="outline" className="hidden sm:inline-flex text-[10px] px-1.5 py-0 font-normal shrink-0">
-          {citation.spaceId}
-        </Badge>
+    <div className="space-y-1.5 py-0.5">
+      {completedSteps.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground/65">
+          {completedSteps.map((s, idx) => (
+            <span key={`${s.stage}-${idx}`} className="inline-flex items-center gap-1">
+              <Check className="h-2.5 w-2.5 text-emerald-500/80 shrink-0" />
+              <span>{s.label.replace(/\.{3}$/, '')}</span>
+            </span>
+          ))}
+        </div>
       )}
-      <span className="text-muted-foreground tabular-nums font-mono text-[11px] shrink-0">
-        {headlineLabel} {Math.round(headlineScore * 100)}%
-      </span>
-      <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-    </button>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="relative flex h-4 w-4 items-center justify-center shrink-0 text-primary">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary/20" />
+          {isSearch ? (
+            <Search className="relative h-3 w-3" />
+          ) : (
+            <Sparkles className="relative h-3 w-3 animate-pulse" />
+          )}
+        </span>
+        <span className="font-medium text-foreground/85 animate-pulse">{active.label}</span>
+        {active.detail && (
+          <span className="hidden sm:inline text-[11px] text-muted-foreground/75 truncate max-w-[180px]">
+            · {active.detail}
+          </span>
+        )}
+        <span className="ml-auto font-mono text-[10px] tabular-nums text-muted-foreground/65 shrink-0">
+          {elapsedSec.toFixed(1)}s
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function ChatModelPicker({
+  value,
+  defaultModel,
+  models,
+  providerLabel,
+  disabled,
+  refreshing,
+  onSelect,
+  onRefresh,
+}: {
+  value: string;
+  defaultModel: string;
+  models: string[];
+  providerLabel: string;
+  disabled?: boolean;
+  refreshing?: boolean;
+  onSelect: (model: string) => void;
+  onRefresh: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return models;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return models.filter((m) => {
+      const low = m.toLowerCase();
+      return tokens.every((t) => low.includes(t));
+    });
+  }, [models, search]);
+
+  const displayShort = value ? value.split('/').pop() || value : 'Select model';
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          setOpen((v) => !v);
+          setSearch('');
+        }}
+        className="inline-flex h-8 max-w-[155px] sm:max-w-[215px] items-center gap-1.5 rounded-xl border border-border/60 bg-muted/50 hover:bg-muted px-2.5 text-xs font-medium text-foreground transition-colors disabled:opacity-50"
+        title={`AI Model: ${value} (${providerLabel}) — click to switch or re-fetch`}
+      >
+        <Cpu className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate font-mono text-[11px]">{displayShort}</span>
+        <ChevronDown className={cn('h-3 w-3 shrink-0 opacity-60 transition-transform', open && 'rotate-180')} />
+      </button>
+
+      {open && (
+        <div className="absolute left-0 sm:left-auto sm:right-0 bottom-[calc(100%+8px)] z-50 w-[300px] sm:w-[350px] overflow-hidden rounded-2xl border border-border/80 bg-popover/95 text-popover-foreground shadow-2xl backdrop-blur-xl atlas-fade-up">
+          <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-semibold truncate">{providerLabel}</span>
+              <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground shrink-0">
+                {models.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1 rounded-lg border border-border/60 bg-muted/40 hover:bg-muted px-2 py-1 text-[11px] font-medium text-foreground transition-colors disabled:opacity-50 shrink-0"
+              title={`Re-fetch live models from ${providerLabel}`}
+            >
+              <RefreshCw className={cn('h-3 w-3', refreshing && 'animate-spin')} />
+              <span>{refreshing ? 'Fetching...' : 'Re-fetch'}</span>
+            </button>
+          </div>
+
+          <div className="border-b border-border/60 p-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && filtered.length > 0) {
+                    e.preventDefault();
+                    onSelect(filtered[0]);
+                    setOpen(false);
+                  }
+                }}
+                placeholder="Search models..."
+                className="h-8 w-full rounded-lg border border-border/60 bg-background pl-8 pr-7 text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  aria-label="Clear search"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="max-h-[260px] overflow-y-auto p-1">
+            {filtered.length === 0 ? (
+              <div className="px-3 py-5 text-center text-xs text-muted-foreground">
+                No matching models for &ldquo;{search}&rdquo;
+              </div>
+            ) : (
+              filtered.map((m) => {
+                const isSelected = m === value;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      onSelect(m);
+                      setOpen(false);
+                    }}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
+                      isSelected
+                        ? 'bg-primary/12 text-primary font-medium'
+                        : 'hover:bg-muted/70 text-foreground'
+                    )}
+                  >
+                    <span className="font-mono text-[11px] truncate">{m}</span>
+                    <span className="flex items-center gap-1 shrink-0">
+                      {m === defaultModel && (
+                        <span className="text-[10px] text-muted-foreground">default</span>
+                      )}
+                      {isSelected && <Check className="h-3.5 w-3.5 text-primary" />}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {models.length <= 1 && (
+            <div className="border-t border-border/60 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground">
+              Click <span className="font-medium text-foreground">Re-fetch</span> above to load all live models from {providerLabel}.
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SubtleCitationsStrip({
+  citations,
+  onInspect,
+}: {
+  citations: Citation[];
+  onInspect: (citation: Citation) => void;
+}) {
+  const grouped = useMemo(() => {
+    const map = new Map<string, { key: string; source: string; spaceId?: string; items: Citation[] }>();
+    for (const c of citations) {
+      const key = c.documentId || c.source;
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(c);
+      } else {
+        map.set(key, { key, source: c.source, spaceId: c.spaceId, items: [c] });
+      }
+    }
+    return Array.from(map.values());
+  }, [citations]);
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+      <span className="text-[11px] text-muted-foreground/65 mr-0.5 select-none">Sources</span>
+      {grouped.map((group) => {
+        const primary = group.items[0];
+        const bestScore = Math.max(
+          ...group.items.map((c) =>
+            typeof c.finalScore === 'number' && c.finalScore > 0
+              ? c.finalScore
+              : typeof c.rerankScore === 'number' && c.rerankScore > 0
+                ? c.rerankScore
+                : c.similarity || 0
+          )
+        );
+        const tooltip = `${group.source}${group.spaceId ? ` · ${group.spaceId}` : ''}${
+          bestScore > 0 ? ` · ${Math.round(bestScore * 100)}% match` : ''
+        } — click to inspect`;
+
+        if (group.items.length === 1) {
+          return (
+            <button
+              key={group.key}
+              type="button"
+              onClick={() => onInspect(primary)}
+              title={tooltip}
+              className="group inline-flex items-center gap-1.5 rounded-full border border-border/45 bg-muted/25 hover:bg-muted/60 hover:border-border/80 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors max-w-[240px]"
+            >
+              <span className="font-mono text-[10px] text-primary/80 shrink-0">{primary.index}</span>
+              <FileText className="h-3 w-3 shrink-0 opacity-55 group-hover:opacity-85" />
+              <span className="truncate">{group.source}</span>
+            </button>
+          );
+        }
+
+        return (
+          <div
+            key={group.key}
+            title={tooltip}
+            className="inline-flex items-center gap-1 rounded-full border border-border/45 bg-muted/25 hover:border-border/80 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors max-w-[300px]"
+          >
+            <button
+              type="button"
+              onClick={() => onInspect(primary)}
+              className="inline-flex items-center gap-1.5 min-w-0 hover:text-foreground transition-colors"
+            >
+              <FileText className="h-3 w-3 shrink-0 opacity-55" />
+              <span className="truncate max-w-[180px]">{group.source}</span>
+            </button>
+            <span className="text-border/80 select-none">·</span>
+            <span className="inline-flex items-center gap-0.5 shrink-0">
+              {group.items.map((cit) => (
+                <button
+                  key={cit.index}
+                  type="button"
+                  onClick={() => onInspect(cit)}
+                  title={`Inspect excerpt [${cit.index}] from ${group.source}`}
+                  className="rounded px-1 py-0 font-mono text-[10px] text-primary/80 hover:bg-primary/15 hover:text-primary transition-colors"
+                >
+                  {cit.index}
+                </button>
+              ))}
+            </span>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -259,17 +527,38 @@ const STARTER_CARDS = [
   },
 ];
 
+function renderUserPromptWithMentions(content: string) {
+  const parts = content.split(/(@[\w.-]+\.[A-Za-z0-9]{1,8})/g);
+  if (parts.length === 1) return content;
+  return parts.map((part, idx) =>
+    part.startsWith('@') && part.length > 2 ? (
+      <span
+        key={idx}
+        className="inline-flex items-center rounded-md bg-primary-foreground/15 px-1.5 py-0.5 font-medium text-[13px] align-baseline"
+      >
+        {part}
+      </span>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  );
+}
+
 function MessageItem({
   message,
   previousUserQuery,
+  canInteract,
   onCopy,
   onInspectCitation,
+  onSelectPrompt,
   onFeedback,
 }: {
   message: Message;
   previousUserQuery: string;
+  canInteract: boolean;
   onCopy: (text: string) => void;
   onInspectCitation: (citation: Citation) => void;
+  onSelectPrompt: (prompt: string) => void;
   onFeedback: (payload: {
     messageId: string;
     rating: 'up' | 'down';
@@ -322,14 +611,6 @@ function MessageItem({
     }
   };
 
-  const handleProseClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-cite-idx]');
-    if (!target || !message.citations) return;
-    const idx = Number(target.dataset.citeIdx);
-    const match = message.citations.find((c) => c.index === idx);
-    if (match) onInspectCitation(match);
-  };
-
   return (
     <div className={cn('flex gap-3 atlas-fade-up', isUser && 'flex-row-reverse')}>
       {isUser ? (
@@ -354,24 +635,33 @@ function MessageItem({
           className={cn(
             'rounded-2xl px-4 py-3 text-sm',
             isUser
-              ? 'bg-primary text-primary-foreground shadow-sm rounded-tr-md'
+              ? 'atlas-user-bubble bg-primary text-primary-foreground shadow-sm rounded-tr-md'
               : 'bg-card text-foreground border border-border/75 shadow-sm rounded-tl-md'
           )}
         >
           {isUser ? (
-            <p className="whitespace-pre-wrap break-words leading-relaxed">{message.content}</p>
+            <p className="whitespace-pre-wrap break-words leading-relaxed">
+              {renderUserPromptWithMentions(message.content)}
+            </p>
+          ) : message.isStreaming && !message.content ? (
+            <ThinkingIndicator
+              step={message.statusStep}
+              history={message.statusHistory}
+              startedAt={message.createdAt}
+            />
           ) : (
-            <div
-              className="atlas-prose"
-              onClick={handleProseClick}
-              dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(message.content, message.citations) }}
+            <RichAnswerRenderer
+              content={message.content}
+              citations={message.citations}
+              isStreaming={Boolean(message.isStreaming)}
+              interactive={canInteract && !message.isStreaming}
+              onInspectCitation={onInspectCitation}
+              onSelectPrompt={onSelectPrompt}
             />
           )}
 
-          {message.isStreaming && (
-            <span className="inline-flex items-center gap-1 ml-1 align-middle text-muted-foreground">
-              <Loader2 className="h-3 w-3 animate-spin" />
-            </span>
+          {message.isStreaming && message.content && (
+            <span className="inline-block h-3.5 w-1.5 ml-1 align-middle rounded-sm bg-primary/70 animate-pulse" />
           )}
 
           {message.error && (
@@ -383,15 +673,7 @@ function MessageItem({
         </div>
 
         {message.citations && message.citations.length > 0 && (
-          <div className="w-full space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-              <BookOpen className="h-3 w-3" />
-              <span>{message.citations.length} Source{message.citations.length > 1 ? 's' : ''} — click any to inspect</span>
-            </div>
-            {message.citations.map((c) => (
-              <CitationChip key={c.index} citation={c} onInspect={onInspectCitation} />
-            ))}
-          </div>
+          <SubtleCitationsStrip citations={message.citations} onInspect={onInspectCitation} />
         )}
 
         {message.visionInputImages && message.visionInputImages.length > 0 && (
@@ -551,8 +833,19 @@ export function ChatPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, logout } = useAuthStore();
   const { config } = useConfigStore();
+  const appearance = useUIStore((s) => s.appearance);
+  const chatWidthClass = CHAT_WIDTH_CLASSES[appearance.chatWidth] || 'max-w-3xl';
+  const heroWidthClass =
+    appearance.chatWidth === 'focused'
+      ? 'max-w-xl'
+      : appearance.chatWidth === 'standard'
+        ? 'max-w-2xl'
+        : appearance.chatWidth === 'wide'
+          ? 'max-w-4xl'
+          : 'max-w-none';
   const { data: serverConfig } = useConfig();
   const { data: chatModelsData } = useAvailableChatModels();
+  const refreshChatModels = useRefreshChatModels();
   const { data: accessibleDocs } = useDocuments();
 
   const { data: convList } = useConversations();
@@ -574,7 +867,9 @@ export function ChatPage() {
   const [input, setInput] = useState('');
   const [queryMode, setQueryMode] = useState<QueryMode>('mix');
   const [selectedSpace, setSelectedSpace] = useState<string>('all');
-  const [focusedDoc, setFocusedDoc] = useState<{ id: string; name: string } | null>(null);
+  const [mentionedDocs, setMentionedDocs] = useState<Array<{ id: string; name: string; spaceId?: string }>>([]);
+  const [mentionTrigger, setMentionTrigger] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [selectedTag, setSelectedTag] = useState<string>('all');
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [modeGuideOpen, setModeGuideOpen] = useState(false);
@@ -598,7 +893,7 @@ export function ChatPage() {
     const sp = searchParams.get('spaceId');
     const q = searchParams.get('q');
     if (docId) {
-      setFocusedDoc({ id: docId, name: docName || docId });
+      setMentionedDocs([{ id: docId, name: docName || docId, spaceId: sp || undefined }]);
       if (sp) setSelectedSpace(sp);
       if (q) setInput(q);
       setSearchParams({}, { replace: true });
@@ -611,18 +906,105 @@ export function ChatPage() {
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const lastLoadedConvIdRef = useRef<string | null>(null);
+
+  const mentionCandidates = useMemo(() => {
+    if (!mentionTrigger) return [];
+    const q = mentionTrigger.query.trim().toLowerCase();
+    const docs = (accessibleDocs || []).filter((d) => {
+      if (!q) return true;
+      const haystack = `${d.name} ${d.spaceId || ''} ${(d.tags || []).join(' ')}`.toLowerCase();
+      return haystack.includes(q);
+    });
+    return [...docs]
+      .sort((a, b) => {
+        const aInSpace = selectedSpace !== 'all' && a.spaceId === selectedSpace ? 0 : 1;
+        const bInSpace = selectedSpace !== 'all' && b.spaceId === selectedSpace ? 0 : 1;
+        if (aInSpace !== bInSpace) return aInSpace - bInSpace;
+        return a.name.localeCompare(b.name);
+      })
+      .slice(0, 12);
+  }, [accessibleDocs, mentionTrigger, selectedSpace]);
+
+  const updateMentionFromText = useCallback((text: string, caret: number) => {
+    const before = text.slice(0, caret);
+    const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+    if (!match) {
+      setMentionTrigger(null);
+      return;
+    }
+    const queryStr = match[1];
+    const start = caret - queryStr.length - 1; // position of '@'
+    setMentionTrigger({ start, end: caret, query: queryStr });
+    setMentionIdx(0);
+  }, []);
+
+  const handleInsertMention = useCallback(
+    (doc: { id: string; name: string; spaceId?: string }) => {
+      const trig = mentionTrigger;
+      let nextText = input;
+      let nextCaret = input.length;
+      if (trig) {
+        const insertion = `@${doc.name} `;
+        nextText = input.slice(0, trig.start) + insertion + input.slice(trig.end);
+        nextCaret = trig.start + insertion.length;
+      } else {
+        const prefix = input && !/\s$/.test(input) ? ' ' : '';
+        nextText = `${input}${prefix}@${doc.name} `;
+        nextCaret = nextText.length;
+      }
+      setInput(nextText);
+      setMentionedDocs((prev) => (prev.some((d) => d.id === doc.id) ? prev : [...prev, doc]));
+      setMentionTrigger(null);
+      setMentionIdx(0);
+      window.requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [input, mentionTrigger]
+  );
+
+  const handleRemoveMention = useCallback((doc: { id: string; name: string }) => {
+    setMentionedDocs((prev) => prev.filter((d) => d.id !== doc.id));
+    setInput((prev) => prev.replace(new RegExp(`@${doc.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s?`, 'g'), ''));
+  }, []);
+
+  const handleTriggerMentionButton = useCallback(() => {
+    const el = textareaRef.current;
+    const caret = el ? el.selectionStart ?? input.length : input.length;
+    const before = input.slice(0, caret);
+    const after = input.slice(caret);
+    const needsSpace = before.length > 0 && !/\s$/.test(before);
+    const inserted = `${needsSpace ? ' ' : ''}@`;
+    const nextText = before + inserted + after;
+    const nextCaret = before.length + inserted.length;
+    setInput(nextText);
+    setMentionTrigger({ start: nextCaret - 1, end: nextCaret, query: '' });
+    setMentionIdx(0);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  }, [input]);
 
   const readableSpaces = useMemo(
     () => (user?.spaces || []).filter((s) => s.permissions.read),
     [user]
   );
 
-  // Sync loaded folder conversation messages into local state
+  // Sync loaded folder conversation messages into local state only when switching conversations
   useEffect(() => {
-    if (activeConvId && activeConv) {
-      setMessages(activeConv.messages || []);
-    }
+    if (!activeConvId || !activeConv || activeConv.id !== activeConvId) return;
+    if (lastLoadedConvIdRef.current === activeConvId) return;
+    lastLoadedConvIdRef.current = activeConvId;
+    setMessages(activeConv.messages || []);
   }, [activeConvId, activeConv]);
 
   useEffect(() => {
@@ -644,12 +1026,16 @@ export function ChatPage() {
   const streamEnabled = serverConfig?.streamEnabled ?? config.streamEnabled;
 
   const handleNewChat = () => {
+    lastLoadedConvIdRef.current = null;
     setActiveConvId(null);
     setMessages([]);
     setHistoryOpen(false);
   };
 
   const handleSelectConversation = (id: string) => {
+    if (id !== activeConvId) {
+      lastLoadedConvIdRef.current = null;
+    }
     setActiveConvId(id);
     setHistoryOpen(false);
   };
@@ -706,17 +1092,83 @@ export function ChatPage() {
     setIsStreaming(false);
   };
 
-  const handleSend = async () => {
-    const query = input.trim();
+  const handleSend = async (overrideQuery?: string | unknown) => {
+    const query = (typeof overrideQuery === 'string' ? overrideQuery : input).trim();
     if (!query || isStreaming) return;
 
     const filesToSend = [...attachedFiles];
+    const activeMentions = typeof overrideQuery === 'string' ? [] : [...mentionedDocs];
+    const activeDocIds = activeMentions.length > 0 ? activeMentions.map((d) => d.id) : undefined;
+    // If the user explicitly @mentioned a doc outside the currently selected space, widen to 'all' allowed spaces so RBAC lookup finds it
+    const effectiveSpaceId =
+      selectedSpace !== 'all' &&
+      activeMentions.some((d) => d.spaceId && d.spaceId !== selectedSpace)
+        ? 'all'
+        : selectedSpace;
     const displayPrompt =
       filesToSend.length > 0
         ? `${query}\n\n[Attached: ${filesToSend.map((f) => f.name).join(', ')}]`
         : query;
 
-    // Ensure a folder-backed conversation exists on disk
+    const nowIso = new Date().toISOString();
+    const userMsg: Message = {
+      id: `local_u_${Date.now()}`,
+      role: 'user',
+      content: displayPrompt,
+      createdAt: nowIso,
+    };
+    const tempAssistantId = `local_a_${Date.now()}`;
+    const initialStep = {
+      stage: 'retrieving',
+      label:
+        filesToSend.length > 0
+          ? 'Analyzing attached files...'
+          : activeMentions.length > 0
+            ? `Searching ${activeMentions.length === 1 ? activeMentions[0].name : `${activeMentions.length} mentioned docs`}...`
+            : 'Searching authorized spaces...',
+      detail: effectiveSpaceId === 'all' ? 'All allowed spaces' : effectiveSpaceId,
+    };
+    const placeholderAssistant: Message = {
+      id: tempAssistantId,
+      role: 'assistant',
+      content: '',
+      isStreaming: true,
+      statusStep: initialStep,
+      statusHistory: [],
+      citations: [],
+      createdAt: nowIso,
+    };
+
+    // Show user prompt + live thinking indicator immediately (zero blank frame)
+    setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
+    if (typeof overrideQuery !== 'string') {
+      setInput('');
+      setMentionedDocs([]);
+    }
+    setMentionTrigger(null);
+    setAttachedFiles([]);
+    setIsStreaming(true);
+
+    const patchAssistant = (updates: Partial<Message>) => {
+      setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? { ...m, ...updates } : m)));
+    };
+
+    const pushStatusStep = (stage: string, label: string, detail?: string) => {
+      const nextStep = { stage, label, detail };
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== tempAssistantId) return m;
+          const prevStep = m.statusStep;
+          const hist = m.statusHistory ? [...m.statusHistory] : [];
+          if (prevStep && prevStep.label !== label && !hist.some((h) => h.label === prevStep.label)) {
+            hist.push(prevStep);
+          }
+          return { ...m, statusStep: nextStep, statusHistory: hist };
+        })
+      );
+    };
+
+    // Ensure a folder-backed conversation exists on disk without clobbering local streaming messages
     let convId = activeConvId;
     if (!convId) {
       try {
@@ -726,8 +1178,14 @@ export function ChatPage() {
           mode: queryMode,
         });
         convId = created.id;
+        lastLoadedConvIdRef.current = created.id;
         setActiveConvId(created.id);
       } catch (err) {
+        setIsStreaming(false);
+        patchAssistant({
+          isStreaming: false,
+          error: err instanceof Error ? err.message : 'Could not create conversation',
+        });
         toast.error('Could not create conversation', {
           description: err instanceof Error ? err.message : 'Error',
         });
@@ -735,33 +1193,8 @@ export function ChatPage() {
       }
     }
 
-    const userMsg: Message = {
-      id: `local_u_${Date.now()}`,
-      role: 'user',
-      content: displayPrompt,
-      createdAt: new Date().toISOString(),
-    };
-    const tempAssistantId = `local_a_${Date.now()}`;
-    const placeholderAssistant: Message = {
-      id: tempAssistantId,
-      role: 'assistant',
-      content: '',
-      isStreaming: true,
-      citations: [],
-      createdAt: new Date().toISOString(),
-    };
-
-    setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
-    setInput('');
-    setAttachedFiles([]);
-    setIsStreaming(true);
-
     // Persist user message to folder
     appendMsg.mutate({ convId, message: { role: 'user', content: displayPrompt } });
-
-    const patchAssistant = (updates: Partial<Message>) => {
-      setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? { ...m, ...updates } : m)));
-    };
 
     try {
       let finalContent = '';
@@ -785,14 +1218,14 @@ export function ChatPage() {
       } else if (queryMode === 'vector') {
         const payload = {
           query,
-          spaceId: selectedSpace,
+          spaceId: effectiveSpaceId,
           topK: config.topK,
           rerank: config.rerankTopK > 0,
           stream: streamEnabled,
           temperature: config.temperature,
           maxTokens: config.maxTokens,
           model: activeModel,
-          documentIds: focusedDoc ? [focusedDoc.id] : undefined,
+          documentIds: activeDocIds,
           tags: selectedTag !== 'all' ? [selectedTag] : undefined,
         };
 
@@ -803,7 +1236,9 @@ export function ChatPage() {
             '/chat/stream',
             payload,
             (ev) => {
-              if (ev.type === 'content' && ev.content) {
+              if (ev.type === 'status' && ev.label) {
+                pushStatusStep(ev.stage || 'thinking', ev.label, ev.detail);
+              } else if (ev.type === 'content' && ev.content) {
                 finalContent += ev.content;
                 patchAssistant({ content: finalContent });
               } else if (ev.type === 'citation' && ev.citation) {
@@ -827,11 +1262,11 @@ export function ChatPage() {
       } else {
         const atlasPayload = {
           query,
-          spaceId: selectedSpace,
+          spaceId: effectiveSpaceId,
           mode: queryMode === 'vlm' ? 'mix' : queryMode,
           vlmEnhanced: queryMode === 'vlm',
           model: activeModel,
-          documentIds: focusedDoc ? [focusedDoc.id] : undefined,
+          documentIds: activeDocIds,
           tags: selectedTag !== 'all' ? [selectedTag] : undefined,
         };
 
@@ -842,7 +1277,9 @@ export function ChatPage() {
             '/query/stream',
             atlasPayload,
             (ev) => {
-              if (ev.type === 'content' && ev.content) {
+              if (ev.type === 'status' && ev.label) {
+                pushStatusStep(ev.stage || 'thinking', ev.label, ev.detail);
+              } else if (ev.type === 'content' && ev.content) {
                 finalContent += ev.content;
                 patchAssistant({ content: finalContent });
               } else if (ev.type === 'citation' && ev.citation) {
@@ -984,23 +1421,92 @@ export function ChatPage() {
   );
 
   const composerCard = (
-    <div className="atlas-composer rounded-2xl bg-card">
-      {(focusedDoc || selectedTag !== 'all' || attachedFiles.length > 0) && (
+    <div className="atlas-composer relative rounded-2xl bg-card">
+      {/* Floating @Document Mention Autocomplete Popover */}
+      {mentionTrigger && (
+        <div className="absolute left-0 right-0 bottom-[calc(100%+8px)] z-50 mx-1 overflow-hidden rounded-2xl border border-border/80 bg-popover/95 text-popover-foreground shadow-2xl backdrop-blur-xl atlas-fade-up">
+          <div className="flex items-center justify-between border-b border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
+              <AtSign className="h-3.5 w-3.5 text-primary" />
+              Mention a document
+              {mentionTrigger.query && (
+                <span className="font-mono text-primary">@{mentionTrigger.query}</span>
+              )}
+            </span>
+            <span className="hidden sm:inline text-[10px]">↑↓ navigate · Enter select · Esc close</span>
+          </div>
+          <div className="max-h-[220px] overflow-y-auto p-1">
+            {mentionCandidates.length === 0 ? (
+              <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                {(accessibleDocs || []).length === 0
+                  ? 'No indexed documents in your authorized spaces yet.'
+                  : `No authorized document matches "@${mentionTrigger.query}"`}
+              </div>
+            ) : (
+              mentionCandidates.map((doc, idx) => {
+                const alreadyAdded = mentionedDocs.some((m) => m.id === doc.id);
+                const isActive = idx === mentionIdx;
+                return (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onMouseEnter={() => setMentionIdx(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleInsertMention({ id: doc.id, name: doc.name, spaceId: doc.spaceId });
+                    }}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors',
+                      isActive ? 'bg-primary/12 text-foreground' : 'hover:bg-muted/60 text-foreground/90'
+                    )}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileText className={cn('h-3.5 w-3.5 shrink-0', isActive ? 'text-primary' : 'text-muted-foreground')} />
+                      <span className="truncate font-medium">{doc.name}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {doc.spaceId && (
+                        <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          {doc.spaceId}
+                        </span>
+                      )}
+                      {doc.chunks > 0 && (
+                        <span className="hidden sm:inline text-[10px] text-muted-foreground/75 tabular-nums">
+                          {doc.chunks} ch
+                        </span>
+                      )}
+                      {alreadyAdded && <Check className="h-3.5 w-3.5 text-primary" />}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {(mentionedDocs.length > 0 || selectedTag !== 'all' || attachedFiles.length > 0) && (
         <div className="flex flex-wrap gap-1.5 px-3.5 pt-3">
-          {focusedDoc && (
-            <Badge className="gap-1.5 pr-1 font-normal rounded-lg bg-primary/12 text-primary border border-primary/25 hover:bg-primary/15">
-              <FileText className="h-3 w-3 shrink-0" />
-              <span className="max-w-[200px] truncate">Focused: {focusedDoc.name}</span>
+          {mentionedDocs.map((doc) => (
+            <Badge
+              key={doc.id}
+              className="gap-1.5 pr-1 font-normal rounded-full bg-primary/10 text-primary border border-primary/25 hover:bg-primary/15"
+            >
+              <AtSign className="h-3 w-3 shrink-0" />
+              <span className="max-w-[200px] truncate font-medium">{doc.name}</span>
+              {doc.spaceId && (
+                <span className="hidden sm:inline font-mono text-[10px] opacity-70">{doc.spaceId}</span>
+              )}
               <button
                 type="button"
-                onClick={() => setFocusedDoc(null)}
+                onClick={() => handleRemoveMention(doc)}
                 className="rounded-full p-0.5 hover:bg-primary/20"
-                aria-label="Clear focused document"
+                aria-label={`Remove @${doc.name}`}
               >
                 <X className="h-3 w-3" />
               </button>
             </Badge>
-          )}
+          ))}
           {selectedTag !== 'all' && (
             <Badge variant="secondary" className="gap-1 pr-1 font-normal rounded-lg">
               <Tag className="h-3 w-3 shrink-0" />
@@ -1045,15 +1551,51 @@ export function ChatPage() {
       />
 
       <Textarea
+        ref={textareaRef}
         value={input}
-        onChange={(e) => setInput(e.target.value)}
+        onChange={(e) => {
+          const val = e.target.value;
+          setInput(val);
+          updateMentionFromText(val, e.target.selectionStart ?? val.length);
+        }}
+        onClick={(e) => {
+          const el = e.currentTarget;
+          updateMentionFromText(el.value, el.selectionStart ?? el.value.length);
+        }}
         onKeyDown={(e) => {
+          if (mentionTrigger) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setMentionIdx((i) => (mentionCandidates.length ? (i + 1) % mentionCandidates.length : 0));
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setMentionIdx((i) =>
+                mentionCandidates.length ? (i - 1 + mentionCandidates.length) % mentionCandidates.length : 0
+              );
+              return;
+            }
+            if ((e.key === 'Enter' || e.key === 'Tab') && mentionCandidates.length > 0) {
+              e.preventDefault();
+              const chosen = mentionCandidates[mentionIdx] || mentionCandidates[0];
+              if (chosen) {
+                handleInsertMention({ id: chosen.id, name: chosen.name, spaceId: chosen.spaceId });
+              }
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setMentionTrigger(null);
+              return;
+            }
+          }
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             handleSend();
           }
         }}
-        placeholder="Ask Atlas anything..."
+        placeholder="Ask Atlas anything... (type @ to mention a document)"
         rows={messages.length === 0 ? 2 : 1}
         disabled={isStreaming}
         className="min-h-[52px] max-h-40 resize-none border-0 bg-transparent px-4 pt-3.5 pb-1.5 text-[14.5px] placeholder:text-muted-foreground/65 shadow-none focus-visible:ring-0"
@@ -1074,6 +1616,25 @@ export function ChatPage() {
             aria-label="Attach image or file"
           >
             <Paperclip className="h-4 w-4" />
+          </Button>
+
+          {/* Quick @ Document Mention Trigger */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn(
+              'h-8 w-8 rounded-xl shrink-0 hover:bg-muted/80',
+              mentionTrigger || mentionedDocs.length > 0
+                ? 'text-primary bg-primary/10'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+            disabled={isStreaming}
+            onClick={handleTriggerMentionButton}
+            title="Mention a document (@)"
+            aria-label="Mention a document"
+          >
+            <AtSign className="h-4 w-4" />
           </Button>
 
           {/* Knowledge Space Selector */}
@@ -1131,32 +1692,29 @@ export function ChatPage() {
             <ChevronDown className="h-3 w-3 opacity-60 shrink-0" />
           </Button>
 
-          {/* Chat Model Selector */}
+          {/* Chat Model Selector (Searchable + Live Re-fetch) */}
           {availableModels.length > 0 && (
-            <Select value={activeModel} onValueChange={setSelectedModel} disabled={isStreaming}>
-              <SelectTrigger
-                className="h-8 w-auto max-w-[145px] sm:max-w-[195px] gap-1.5 rounded-xl border border-border/60 bg-muted/50 hover:bg-muted px-2.5 text-xs font-medium shadow-none focus:ring-0 transition-colors"
-                title={`AI Model (${chatModelsData?.providerLabel || 'Chat Provider'}) — changeable per message`}
-              >
-                <Cpu className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate font-mono text-[11px]">{activeModel}</span>
-              </SelectTrigger>
-              <SelectContent>
-                <div className="px-2 py-1.5 text-[11px] font-medium text-muted-foreground border-b mb-1">
-                  {chatModelsData?.providerLabel || 'Active Provider'} Models
-                </div>
-                {availableModels.map((m) => (
-                  <SelectItem key={m} value={m} className="font-mono text-xs">
-                    <span className="flex items-center gap-1.5">
-                      <span>{m}</span>
-                      {m === defaultModel && (
-                        <span className="font-sans text-[10px] text-muted-foreground">(default)</span>
-                      )}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <ChatModelPicker
+              value={activeModel}
+              defaultModel={defaultModel}
+              models={availableModels}
+              providerLabel={chatModelsData?.providerLabel || 'Active Provider'}
+              disabled={isStreaming}
+              refreshing={refreshChatModels.isPending}
+              onSelect={setSelectedModel}
+              onRefresh={async () => {
+                try {
+                  const res = await refreshChatModels.mutateAsync();
+                  toast.success(
+                    res.message || `Loaded ${res.models.length} models from ${res.providerLabel}`
+                  );
+                } catch (err) {
+                  toast.error('Failed to fetch models', {
+                    description: err instanceof Error ? err.message : 'Check provider credentials in Settings',
+                  });
+                }
+              }}
+            />
           )}
         </div>
 
@@ -1242,6 +1800,7 @@ export function ChatPage() {
               <span className="hidden sm:inline">New Chat</span>
             </Button>
           )}
+          <BackgroundJobsChip />
           <DocsGuideButton />
           <PwaInstallButton />
           <Button
@@ -1260,7 +1819,7 @@ export function ChatPage() {
       {/* Main Workspace: Centered Editorial Hero (Empty) OR Flowing Conversation */}
       {isEmptyState ? (
         <div className="flex-1 overflow-y-auto atlas-hero-bg px-4 sm:px-6 py-8 sm:py-12">
-          <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center">
+          <div className={cn('mx-auto flex min-h-full flex-col items-center justify-center', heroWidthClass)}>
             <div className="w-full space-y-6 atlas-fade-up">
               {/* Hero Brand & Greeting */}
               <div className="flex flex-col items-center text-center space-y-3">
@@ -1268,7 +1827,7 @@ export function ChatPage() {
                   <AtlasLogo size="xl" />
                 </div>
                 <div className="space-y-1.5">
-                  <h1 className="font-serif text-3xl sm:text-[42px] leading-[1.1] font-normal tracking-tight text-foreground">
+                  <h1 className="font-display text-3xl sm:text-[38px] leading-[1.15] font-semibold tracking-[-0.03em] text-foreground">
                     {getGreeting()}, {user?.displayName || 'there'}
                   </h1>
                   <p className="text-sm text-muted-foreground max-w-md mx-auto">
@@ -1318,31 +1877,34 @@ export function ChatPage() {
               {composerCard}
 
               {/* 2×2 Refined Starter Prompt Bento Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                {STARTER_CARDS.map((card) => {
-                  const Icon = card.icon;
-                  return (
-                    <button
-                      key={card.title}
-                      type="button"
-                      onClick={() => setInput(card.prompt)}
-                      className="group flex items-start gap-3 rounded-2xl border border-border/75 bg-card/85 hover:bg-card p-3.5 text-left transition-all hover:border-primary/35 hover:shadow-md hover:shadow-slate-900/[0.04] hover:-translate-y-0.5"
-                    >
-                      <div className={cn('mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl', card.accent)}>
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="text-xs font-semibold text-foreground group-hover:text-primary transition-colors">
-                          {card.title}
+              {appearance.showStarterCards && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  {STARTER_CARDS.map((card, idx) => {
+                    const Icon = card.icon;
+                    return (
+                      <button
+                        key={card.title}
+                        type="button"
+                        onClick={() => setInput(card.prompt)}
+                        style={{ animationDelay: `${80 + idx * 55}ms` }}
+                        className="atlas-fade-up group flex items-start gap-3 rounded-2xl border border-border/75 bg-card/85 hover:bg-card p-3.5 text-left transition-all duration-200 ease-spring hover:border-primary/40 hover:shadow-lg hover:shadow-primary/[0.06] hover:-translate-y-0.5 active:scale-[0.99]"
+                      >
+                        <div className={cn('mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-transform duration-200 group-hover:scale-110', card.accent)}>
+                          <Icon className="h-4 w-4" />
                         </div>
-                        <p className="text-[11.5px] text-muted-foreground line-clamp-2 leading-snug">
-                          {card.prompt}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-semibold text-foreground group-hover:text-primary transition-colors">
+                            {card.title}
+                          </div>
+                          <p className="text-[11.5px] text-muted-foreground line-clamp-2 leading-snug">
+                            {card.prompt}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1350,7 +1912,7 @@ export function ChatPage() {
         <>
           {/* Active Conversation Thread */}
           <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-5">
-            <div className="mx-auto max-w-3xl space-y-6">
+            <div className={cn('mx-auto space-y-6', chatWidthClass)}>
               {messages.map((m, idx) => {
                 const prevUser =
                   m.role === 'assistant'
@@ -1361,8 +1923,10 @@ export function ChatPage() {
                     key={m.id}
                     message={m}
                     previousUserQuery={prevUser}
+                    canInteract={!isStreaming && idx === messages.length - 1}
                     onCopy={handleCopy}
                     onInspectCitation={setInspectedCitation}
+                    onSelectPrompt={(prompt) => handleSend(prompt)}
                     onFeedback={handleFeedback}
                   />
                 );
@@ -1373,7 +1937,7 @@ export function ChatPage() {
 
           {/* Docked Floating Composer */}
           <div className="shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 sm:px-6 pb-3 pt-2">
-            <div className="mx-auto max-w-3xl">{composerCard}</div>
+            <div className={cn('mx-auto', chatWidthClass)}>{composerCard}</div>
           </div>
         </>
       )}

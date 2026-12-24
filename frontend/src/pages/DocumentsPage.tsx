@@ -20,6 +20,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { BackgroundJobsChip } from '@/components/BackgroundJobsChip';
 import { DocsGuideButton } from '@/components/DocsGuideButton';
 import { DocumentViewerSheet } from '@/components/DocumentViewerSheet';
 import { PwaInstallButton } from '@/components/PwaInstallControls';
@@ -43,7 +44,6 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Progress } from '@/components/ui/progress';
 import {
   Select,
   SelectContent,
@@ -95,7 +95,6 @@ export function DocumentsPage() {
   // Upload Dialog state
   const [uploadOpen, setUploadOpen] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadCfg, setUploadCfg] = useState({
     spaceId: defaultUploadSpace,
     useAtlas: true,
@@ -163,59 +162,76 @@ export function DocumentsPage() {
 
   const handleUploadSubmit = async () => {
     if (pendingFiles.length === 0) return;
-    setUploadProgress(15);
-    const timer = setInterval(() => setUploadProgress((p) => (p < 88 ? p + 7 : p)), 400);
+    const filesCount = pendingFiles.length;
+    const targetSpace = uploadCfg.spaceId;
 
     try {
       const fd = new FormData();
       pendingFiles.forEach((f) => fd.append('files', f));
-      fd.append('space_id', uploadCfg.spaceId);
+      fd.append('space_id', targetSpace);
       fd.append('doc_type', uploadCfg.docType);
       fd.append('chunk_size', String(uploadCfg.chunkSize));
       fd.append('chunk_overlap', String(uploadCfg.chunkOverlap));
+      fd.append('run_in_background', 'true');
       if (uploadCfg.tags.trim()) fd.append('tags', uploadCfg.tags.trim());
 
       if (uploadCfg.useAtlas) {
-        fd.append('use_rag_anything', 'true');
+        fd.append('use_atlas', 'true');
         fd.append('extract_knowledge_graph', String(uploadCfg.extractKG));
         fd.append('force_multimodal_reprocess', String(uploadCfg.forceReprocess));
         const res = await ingestAtlas.mutateAsync(fd);
-        setUploadProgress(100);
-        toast.success(`Indexed ${res.filesProcessed} file(s) into '${uploadCfg.spaceId}'`, {
-          description: `${res.chunksCreated} chunks · ${res.multimodalItemsProcessed} multimodal · ${res.processingTime.toFixed(1)}s`,
-        });
+        setPendingFiles([]);
+        setUploadOpen(false);
+        if (res.queued) {
+          toast.success(`Parsing & indexing ${filesCount} file(s) in background`, {
+            description: `Target space '${targetSpace}'. Track live progress in the top-right chip.`,
+          });
+        } else {
+          toast.success(`Indexed ${res.filesProcessed} file(s) into '${targetSpace}'`, {
+            description: `${res.chunksCreated} chunks · ${res.multimodalItemsProcessed} multimodal`,
+          });
+        }
       } else {
         const res = await ingestStd.mutateAsync(fd);
-        setUploadProgress(100);
-        toast.success(`Indexed ${res.filesProcessed} file(s) into '${uploadCfg.spaceId}'`, {
-          description: `${res.chunksCreated} vector chunks created`,
-        });
+        setPendingFiles([]);
+        setUploadOpen(false);
+        if (res.queued) {
+          toast.success(`Indexing ${filesCount} file(s) in background`, {
+            description: `Target space '${targetSpace}'. Track live progress in the top-right chip.`,
+          });
+        } else {
+          toast.success(`Indexed ${res.filesProcessed} file(s) into '${targetSpace}'`, {
+            description: `${res.chunksCreated} vector chunks created`,
+          });
+        }
       }
-      setPendingFiles([]);
-      setUploadOpen(false);
     } catch (err) {
       toast.error('Upload failed', { description: err instanceof Error ? err.message : 'Unknown error' });
-    } finally {
-      clearInterval(timer);
-      setUploadProgress(0);
     }
   };
 
   const handleFolderSubmit = async () => {
     if (!folderPath.trim()) return;
+    const pathLabel = folderPath.trim();
     try {
       const res = await ingestFolder.mutateAsync({
-        folderPath: folderPath.trim(),
+        folderPath: pathLabel,
         spaceId: folderSpaceId,
         docType: 'reference',
-        useRagAnything: folderUseAtlas,
+        useAtlas: folderUseAtlas,
         extractKnowledgeGraph: folderUseAtlas,
         forceMultimodalReprocess: false,
         recursive: folderRecursive,
       });
-      toast.success(`Processed ${res.filesProcessed} file(s) into '${folderSpaceId}'`);
       setFolderPath('');
       setFolderOpen(false);
+      if (res.queued) {
+        toast.success(`Folder parsing started in background`, {
+          description: `Scanning '${pathLabel}' -> '${folderSpaceId}'. Track progress in the top-right chip.`,
+        });
+      } else {
+        toast.success(`Processed ${res.filesProcessed} file(s) into '${folderSpaceId}'`);
+      }
     } catch (err) {
       toast.error('Folder ingest failed', { description: err instanceof Error ? err.message : 'Error' });
     }
@@ -229,14 +245,20 @@ export function DocumentsPage() {
         filePaths,
         spaceId: pathsSpaceId,
         docType: 'reference',
-        useRagAnything: true,
+        useAtlas: true,
         extractKnowledgeGraph: true,
         forceMultimodalReprocess: false,
         recursive: false,
       });
-      toast.success(`Processed ${res.filesProcessed} file(s) into '${pathsSpaceId}'`);
       setPathsText('');
       setPathsOpen(false);
+      if (res.queued) {
+        toast.success(`Queued ${filePaths.length} file(s) for background parsing`, {
+          description: `Track live progress in the top-right chip.`,
+        });
+      } else {
+        toast.success(`Processed ${res.filesProcessed} file(s) into '${pathsSpaceId}'`);
+      }
     } catch (err) {
       toast.error('File path ingest failed', { description: err instanceof Error ? err.message : 'Error' });
     }
@@ -344,6 +366,7 @@ export function DocumentsPage() {
               Read-only role
             </Badge>
           )}
+          <BackgroundJobsChip />
           <DocsGuideButton />
           <PwaInstallButton />
         </div>
@@ -664,8 +687,8 @@ export function DocumentsPage() {
             <div className="space-y-3 rounded-lg border p-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <Label className="text-sm">RAG-Anything Multimodal Pipeline</Label>
-                  <p className="text-xs text-muted-foreground">Isolated LightRAG KG + multimodal parser</p>
+                  <Label className="text-sm">Atlas Multimodal Pipeline</Label>
+                  <p className="text-xs text-muted-foreground">Isolated Knowledge Graph + multimodal parser</p>
                 </div>
                 <Switch
                   checked={uploadCfg.useAtlas}
@@ -703,22 +726,16 @@ export function DocumentsPage() {
               </div>
             </div>
 
-            {isUploading && (
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs text-muted-foreground">
-                  <span>Parsing & indexing...</span>
-                  <span>{uploadProgress}%</span>
-                </div>
-                <Progress value={uploadProgress} />
-              </div>
-            )}
+            <p className="text-[11px] text-muted-foreground rounded-lg bg-muted/40 px-3 py-2">
+              Parsing, embedding &amp; indexing run in the background — this dialog closes right away and live progress stays visible in the top-right chip.
+            </p>
           </div>
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setUploadOpen(false)} disabled={isUploading}>Cancel</Button>
             <Button onClick={handleUploadSubmit} disabled={isUploading || pendingFiles.length === 0}>
               {isUploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-              Index {pendingFiles.length || ''} File{pendingFiles.length === 1 ? '' : 's'}
+              {isUploading ? 'Queueing...' : `Start Indexing ${pendingFiles.length || ''} File${pendingFiles.length === 1 ? '' : 's'}`}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -750,7 +767,7 @@ export function DocumentsPage() {
               <Switch checked={folderRecursive} onCheckedChange={setFolderRecursive} />
             </div>
             <div className="flex items-center justify-between">
-              <Label className="text-xs">RAG-Anything Pipeline</Label>
+              <Label className="text-xs">Atlas Multimodal Pipeline</Label>
               <Switch checked={folderUseAtlas} onCheckedChange={setFolderUseAtlas} />
             </div>
           </div>

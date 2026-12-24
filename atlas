@@ -165,13 +165,28 @@ NPM = resolve_npm()
 # Ensure directories exist
 LOGS_DIR.mkdir(exist_ok=True)
 PID_DIR.mkdir(exist_ok=True)
+(BACKEND_DIR / "data").mkdir(parents=True, exist_ok=True)
 
 
 # ─── Service Definitions ────────────────────────────────────────────────
 SERVICES = {
     "backend": ServiceConfig(
         name="backend",
-        command=[PYTHON, "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"],
+        command=[
+            PYTHON,
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8000",
+            "--reload",
+            "--reload-exclude",
+            str((BACKEND_DIR / "data").resolve()),
+            "--reload-exclude",
+            str((BACKEND_DIR / "venv").resolve()),
+        ],
         cwd=BACKEND_DIR,
         port=8000,
         health_endpoint="/health",
@@ -940,9 +955,9 @@ class EnvironmentManager:
                 install_cmd = [str(venv_py), "-m", "pip", "install", "-r", str(req_tmp)]
             subprocess.run(install_cmd, check=True)
 
-            # Install vendored raganything editable package
+            # Install vendored Atlas multimodal engine editable package
             if (self.raganything_dir / "pyproject.toml").exists():
-                print(f"  {Colors.INFO} Installing vendored ATLAS engine (raganything)...")
+                print(f"  {Colors.INFO} Installing Atlas multimodal engine...")
                 if uv_exe:
                     ra_cmd = [uv_exe, "pip", "install", "--python", str(venv_py), "-e", str(self.raganything_dir)]
                 else:

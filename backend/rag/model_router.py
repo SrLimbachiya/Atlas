@@ -19,7 +19,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 from openai import AsyncOpenAI, OpenAI
 
@@ -83,7 +83,7 @@ PROVIDER_CATALOG: Dict[str, Dict[str, Any]] = {
     },
     "embedding": {
         "providers": [
-            {"id": "local", "label": "Local SentenceTransformers (Free)", "models": ["all-MiniLM-L6-v2", "BAAI/bge-small-en-v1.5", "BAAI/bge-base-en-v1.5", "Snowflake/snowflake-arctic-embed-m-v1.5", "BAAI/bge-large-en-v1.5", "intfloat/multilingual-e5-small", "intfloat/multilingual-e5-base", "intfloat/multilingual-e5-large", "BAAI/bge-m3"]},
+            {"id": "local", "label": "Local SentenceTransformers (Free)", "models": ["intfloat/multilingual-e5-base", "intfloat/multilingual-e5-small", "BAAI/bge-m3", "intfloat/multilingual-e5-large", "BAAI/bge-base-en-v1.5", "Snowflake/snowflake-arctic-embed-m-v1.5", "BAAI/bge-large-en-v1.5", "BAAI/bge-small-en-v1.5", "all-MiniLM-L6-v2"]},
             {"id": "openai", "label": "OpenAI", "models": ["text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002"]},
             {"id": "ollama", "label": "Ollama (Local)", "models": ["nomic-embed-text", "mxbai-embed-large", "bge-m3", "snowflake-arctic-embed"]},
             {"id": "lmstudio", "label": "LM Studio (Local)", "models": ["text-embedding-nomic-embed-text-v1.5", "text-embedding-bge-small-en-v1.5"]},
@@ -123,7 +123,7 @@ PROVIDER_CATALOG: Dict[str, Dict[str, Any]] = {
     },
     "reranker": {
         "providers": [
-            {"id": "local", "label": "Local Cross-Encoder (Free)", "models": ["cross-encoder/ms-marco-MiniLM-L-6-v2", "cross-encoder/ms-marco-MiniLM-L-12-v2", "BAAI/bge-reranker-base", "BAAI/bge-reranker-large", "jinaai/jina-reranker-v2-base-multilingual", "BAAI/bge-reranker-v2-m3"]},
+            {"id": "local", "label": "Local Cross-Encoder (Free)", "models": ["jinaai/jina-reranker-v2-base-multilingual", "BAAI/bge-reranker-v2-m3", "BAAI/bge-reranker-base", "BAAI/bge-reranker-large", "cross-encoder/ms-marco-MiniLM-L-12-v2", "cross-encoder/ms-marco-MiniLM-L-6-v2"]},
             {"id": "cohere", "label": "Cohere Rerank API", "models": ["rerank-v3.5", "rerank-english-v3.0", "rerank-multilingual-v3.0"]},
             {"id": "jina", "label": "Jina Reranker API", "models": ["jina-reranker-v2-base-multilingual", "jina-reranker-v1-base-en"]},
             {"id": "voyage", "label": "Voyage AI Rerank", "models": ["rerank-2", "rerank-2-lite"]},
@@ -186,6 +186,14 @@ def init_model_router_db() -> None:
                 rerank_top_k INTEGER NOT NULL DEFAULT 5,
                 similarity_threshold REAL NOT NULL DEFAULT 0.0
             );
+
+            CREATE TABLE IF NOT EXISTS fetched_provider_models (
+                provider TEXT NOT NULL,
+                task_type TEXT NOT NULL,
+                models_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (provider, task_type)
+            );
             """
         )
 
@@ -204,11 +212,19 @@ def init_model_router_db() -> None:
                 conn.execute(f"ALTER TABLE smart_retrieval_settings ADD COLUMN {col_name} {col_def}")
 
         # Seed defaults from current Settings if empty
+        has_openai = bool(settings.OPENAI_API_KEY and settings.OPENAI_API_KEY != "sk-your-key-here")
         default_tasks = [
             ("chat", "openai", settings.GENERATION_MODEL, "", "", settings.TEMPERATURE, settings.MAX_TOKENS, 0),
-            ("embedding", "openai" if (settings.OPENAI_API_KEY and settings.OPENAI_API_KEY != "sk-your-key-here") else "local",
-             settings.EMBEDDING_MODEL if (settings.OPENAI_API_KEY and settings.OPENAI_API_KEY != "sk-your-key-here") else "all-MiniLM-L6-v2",
-             "", "", 0.0, 0, 1536 if (settings.OPENAI_API_KEY and settings.OPENAI_API_KEY != "sk-your-key-here") else 384),
+            (
+                "embedding",
+                "openai" if has_openai else "local",
+                settings.EMBEDDING_MODEL if has_openai else settings.LOCAL_EMBEDDING_MODEL,
+                "",
+                "",
+                0.0,
+                0,
+                1536 if has_openai else settings.LOCAL_EMBEDDING_DIMENSIONS,
+            ),
             ("retrieval", "openai", settings.GENERATION_MODEL, "", "", 0.0, 600, 0),
             ("reranker", "local", settings.RERANKER_MODEL, "", "", 0.0, 0, 0),
             ("vision", "openai", "gpt-4o", "", "", 0.1, 1200, 0),
@@ -305,8 +321,297 @@ def get_smart_retrieval_config() -> Dict[str, Any]:
         }
 
 
+def _parse_models_payload(payload: Any) -> List[Dict[str, Any]]:
+    """Normalize provider /models JSON responses (OpenAI {data:[...]}, Gemini {models:[...]}, Together [...])."""
+    items: List[Any] = []
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            items = payload["data"]
+        elif isinstance(payload.get("models"), list):
+            items = payload["models"]
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for item in items:
+        if isinstance(item, str):
+            mid = item.strip()
+            meta: Dict[str, Any] = {}
+        elif isinstance(item, dict):
+            mid = str(item.get("id") or item.get("name") or "").strip()
+            if mid.startswith("models/"):
+                mid = mid[len("models/"):]
+            meta = item
+        else:
+            continue
+        if mid and mid not in seen:
+            seen.add(mid)
+            out.append({"id": mid, "meta": meta})
+    return out
+
+
+def _filter_models_for_task(
+    entries: List[Dict[str, Any]],
+    task_type: str,
+    provider: str,
+) -> List[Dict[str, Any]]:
+    """Filter fetched live models to match the selected task without hiding everything if none match."""
+    if not entries:
+        return []
+
+    def _is_embed(mid: str, meta: Dict[str, Any]) -> bool:
+        low = mid.lower()
+        methods = [str(m).lower() for m in (meta.get("supportedGenerationMethods") or meta.get("endpoints") or [])]
+        if any("embed" in m for m in methods):
+            return True
+        if str(meta.get("type", "")).lower() == "embedding":
+            return True
+        return any(k in low for k in ("embed", "bge-", "bge_", "e5-", "nomic", "mxbai", "arctic-embed", "minilm", "voyage"))
+
+    def _is_rerank(mid: str, meta: Dict[str, Any]) -> bool:
+        low = mid.lower()
+        endpoints = [str(m).lower() for m in (meta.get("endpoints") or [])]
+        if any("rerank" in e for e in endpoints):
+            return True
+        if str(meta.get("type", "")).lower() == "rerank":
+            return True
+        return any(k in low for k in ("rerank", "rank", "cross-encoder"))
+
+    def _is_non_chat_utility(mid: str) -> bool:
+        low = mid.lower()
+        return any(
+            k in low
+            for k in (
+                "embed", "rerank", "tts", "whisper", "dall-e", "moderation",
+                "transcribe", "realtime", "audio", "sora", "babbage", "davinci",
+                "imagen", "veo", "aqa", "gecko",
+            )
+        )
+
+    if task_type == "embedding":
+        filtered = [e for e in entries if _is_embed(e["id"], e["meta"])]
+        return filtered or entries
+
+    if task_type == "reranker":
+        filtered = [e for e in entries if _is_rerank(e["id"], e["meta"])]
+        return filtered or entries
+
+    if task_type in ("chat", "retrieval", "vision"):
+        # For Gemini, require generateContent if metadata specifies supportedGenerationMethods
+        if provider == "gemini":
+            gen = [
+                e for e in entries
+                if not e["meta"].get("supportedGenerationMethods")
+                or "generateContent" in e["meta"].get("supportedGenerationMethods", [])
+            ]
+            entries = gen or entries
+        filtered = [e for e in entries if not _is_non_chat_utility(e["id"])]
+        return filtered or entries
+
+    return entries
+
+
+def _resolve_key_for_fetch(provider: str, task_type: str, incoming_key: Optional[str]) -> str:
+    if incoming_key and incoming_key.strip():
+        return incoming_key.strip()
+    # Check saved key on the same task first, then any other task using this provider
+    task_cfg = get_task_config_raw(task_type)
+    if task_cfg.get("provider") == provider and task_cfg.get("apiKey"):
+        return task_cfg["apiKey"]
+    for t in TASK_TYPES:
+        cfg = get_task_config_raw(t)
+        if cfg.get("provider") == provider and cfg.get("apiKey"):
+            return cfg["apiKey"]
+    if provider == "openai":
+        env_key = (settings.OPENAI_API_KEY or "").strip()
+        return "" if env_key == "sk-your-key-here" else env_key
+    return ""
+
+
+def fetch_provider_models_sync(
+    provider: str,
+    task_type: str = "chat",
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Fetch live available models directly from the provider API (zero hardcoded guesses)."""
+    prov = (provider or "").strip().lower()
+    t0 = time.time()
+
+    if prov == "none":
+        return {"success": True, "provider": prov, "models": [{"id": "none", "label": "Disabled (Hybrid RRF + BM25)"}], "message": "Reranking disabled"}
+
+    if prov == "llm":
+        return {"success": True, "provider": prov, "models": [{"id": "retrieval-llm", "label": "Use configured Retrieval LLM"}], "message": "Uses your Retrieval LLM"}
+
+    if prov == "local":
+        from rag import local_models
+        all_local = local_models.list_local_models()
+        downloaded = [
+            {
+                "id": m["id"],
+                "label": f"{m['id']} ({m['diskSizeMb']} MB · {m['languages']})",
+                "dimensions": m.get("dimensions", 0),
+            }
+            for m in all_local
+            if m["taskType"] == task_type and m["status"] == "downloaded"
+        ]
+        if not downloaded:
+            return {
+                "success": True,
+                "provider": prov,
+                "models": [],
+                "message": f"No local {task_type} models downloaded yet. Download one in Local Model Manager below.",
+            }
+        return {
+            "success": True,
+            "provider": prov,
+            "models": downloaded,
+            "message": f"Found {len(downloaded)} downloaded local {task_type} model(s)",
+        }
+
+    resolved_key = _resolve_key_for_fetch(prov, task_type, api_key)
+    needs_key = prov not in LOCAL_NO_KEY_PROVIDERS
+    if needs_key and not resolved_key:
+        return {
+            "success": False,
+            "provider": prov,
+            "models": [],
+            "error": "Enter your API key first, then click Fetch Models.",
+        }
+
+    resolved_base = (base_url or "").strip().rstrip("/") or PROVIDER_DEFAULT_URLS.get(prov, "").rstrip("/")
+
+    try:
+        if prov == "ollama":
+            tags_url = (resolved_base[:-3] if resolved_base.endswith("/v1") else resolved_base) + "/api/tags"
+            req = urllib.request.Request(tags_url, headers={"Accept": "application/json"}, method="GET")
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_entries = [
+                {"id": m["name"], "meta": m}
+                for m in (data.get("models") or [])
+                if isinstance(m, dict) and m.get("name")
+            ]
+            filtered = _filter_models_for_task(raw_entries, task_type, prov)
+            models = [{"id": e["id"], "label": e["id"]} for e in sorted(filtered, key=lambda x: x["id"].lower())]
+            return {
+                "success": True,
+                "provider": prov,
+                "models": models,
+                "latencyMs": int((time.time() - t0) * 1000),
+                "message": f"Fetched {len(models)} installed Ollama model(s)",
+            }
+
+        if prov == "gemini":
+            url = f"https://generativelanguage.googleapis.com/v1beta/models?key={resolved_key}&pageSize=200"
+            req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_entries = _parse_models_payload(data)
+            filtered = _filter_models_for_task(raw_entries, task_type, prov)
+            models = [{"id": e["id"], "label": e["id"]} for e in sorted(filtered, key=lambda x: x["id"].lower())]
+            return {
+                "success": True,
+                "provider": prov,
+                "models": models,
+                "latencyMs": int((time.time() - t0) * 1000),
+                "message": f"Fetched {len(models)} Gemini model(s)",
+            }
+
+        if prov == "anthropic":
+            url = (resolved_base or "https://api.anthropic.com/v1") + "/models?limit=100"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "x-api-key": resolved_key,
+                    "anthropic-version": "2023-06-01",
+                    "Accept": "application/json",
+                },
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_entries = _parse_models_payload(data)
+            models = [{"id": e["id"], "label": e["id"]} for e in sorted(raw_entries, key=lambda x: x["id"].lower())]
+            return {
+                "success": True,
+                "provider": prov,
+                "models": models,
+                "latencyMs": int((time.time() - t0) * 1000),
+                "message": f"Fetched {len(models)} Anthropic model(s)",
+            }
+
+        if prov == "cohere":
+            url = "https://api.cohere.com/v1/models?page_size=200"
+            req = urllib.request.Request(
+                url,
+                headers={"Authorization": f"Bearer {resolved_key}", "Accept": "application/json"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_entries = _parse_models_payload(data)
+            filtered = _filter_models_for_task(raw_entries, task_type, prov)
+            models = [{"id": e["id"], "label": e["id"]} for e in sorted(filtered, key=lambda x: x["id"].lower())]
+            return {
+                "success": True,
+                "provider": prov,
+                "models": models,
+                "latencyMs": int((time.time() - t0) * 1000),
+                "message": f"Fetched {len(models)} Cohere model(s)",
+            }
+
+        # Standard OpenAI-compatible GET <base_url>/models
+        if not resolved_base:
+            return {
+                "success": False,
+                "provider": prov,
+                "models": [],
+                "error": "Enter a Base URL first, then click Fetch Models.",
+            }
+        url = resolved_base if resolved_base.endswith("/models") else f"{resolved_base}/models"
+        headers = {"Accept": "application/json", "User-Agent": "Atlas/1.3"}
+        if resolved_key:
+            headers["Authorization"] = f"Bearer {resolved_key}"
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw_entries = _parse_models_payload(data)
+        filtered = _filter_models_for_task(raw_entries, task_type, prov)
+        models = [{"id": e["id"], "label": e["id"]} for e in sorted(filtered, key=lambda x: x["id"].lower())]
+        if models:
+            save_cached_provider_models(prov, task_type, models)
+        return {
+            "success": True,
+            "provider": prov,
+            "models": models,
+            "latencyMs": int((time.time() - t0) * 1000),
+            "message": f"Fetched {len(models)} live model(s) from {prov}",
+        }
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            err_msg = f"Authentication failed (HTTP {e.code}). Check your API key."
+        elif e.code == 404:
+            err_msg = f"'{prov}' does not expose a /models listing endpoint (HTTP 404) — type your model ID directly."
+        else:
+            err_msg = f"Provider returned HTTP {e.code}: {e.reason}"
+        return {"success": False, "provider": prov, "models": [], "error": err_msg}
+    except Exception as e:
+        return {"success": False, "provider": prov, "models": [], "error": str(e)}
+
+
+async def fetch_provider_models(
+    provider: str,
+    task_type: str = "chat",
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(fetch_provider_models_sync, provider, task_type, api_key, base_url)
+
+
 def get_model_routing_public() -> Dict[str, Any]:
-    """Return full model routing configuration with secrets masked (apiKeyConfigured only)."""
+    """Return full model routing configuration with secrets masked (provider list only, zero hardcoded model guesses)."""
     tasks: Dict[str, Any] = {}
     for t in TASK_TYPES:
         raw = get_task_config_raw(t)
@@ -320,12 +625,75 @@ def get_model_routing_public() -> Dict[str, Any]:
             "maxTokens": raw["maxTokens"],
             "dimensions": raw["dimensions"],
         }
+    clean_catalog = {
+        task: {
+            "providers": [
+                {"id": p["id"], "label": p["label"], "models": []}
+                for p in info.get("providers", [])
+            ]
+        }
+        for task, info in PROVIDER_CATALOG.items()
+    }
     return {
         "tasks": tasks,
         "smartRetrieval": get_smart_retrieval_config(),
-        "catalog": PROVIDER_CATALOG,
+        "catalog": clean_catalog,
         "defaultUrls": PROVIDER_DEFAULT_URLS,
     }
+
+
+def _extract_model_id(item: Any) -> str:
+    """Extract a clean string model ID from either a dict ({'id': ...}) or a raw string."""
+    if isinstance(item, dict):
+        return str(item.get("id") or item.get("model") or item.get("name") or "").strip()
+    return str(item or "").strip()
+
+
+def save_cached_provider_models(provider: str, task_type: str, models: List[Any]) -> None:
+    """Persist live-fetched model IDs per (provider, task_type) in SQLite."""
+    clean_ids: List[str] = []
+    for item in models or []:
+        mid = _extract_model_id(item)
+        if mid and mid not in clean_ids:
+            clean_ids.append(mid)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO fetched_provider_models (provider, task_type, models_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(provider, task_type) DO UPDATE SET
+                    models_json = excluded.models_json,
+                    updated_at = excluded.updated_at
+                """,
+                (provider, task_type, json.dumps(clean_ids), now),
+            )
+    except Exception:
+        pass
+
+
+def get_cached_provider_models(provider: str, task_type: str = "chat") -> Tuple[List[str], Optional[str]]:
+    """Load persisted fetched model IDs and last-fetched timestamp for (provider, task_type)."""
+    try:
+        with get_db() as conn:
+            row = conn.execute(
+                "SELECT models_json, updated_at FROM fetched_provider_models WHERE provider = ? AND task_type = ?",
+                (provider, task_type),
+            ).fetchone()
+            if not row:
+                return [], None
+            parsed = json.loads(row["models_json"] or "[]")
+            if isinstance(parsed, list):
+                clean: List[str] = []
+                for item in parsed:
+                    mid = _extract_model_id(item)
+                    if mid and mid not in clean:
+                        clean.append(mid)
+                return clean, (row["updated_at"] or None)
+    except Exception:
+        pass
+    return [], None
 
 
 def get_available_chat_models() -> Dict[str, Any]:
@@ -339,7 +707,7 @@ def get_available_chat_models() -> Dict[str, Any]:
         None,
     )
     provider_label = provider_entry["label"] if provider_entry else provider.title()
-    preset_models = list(provider_entry.get("models", [])) if provider_entry else []
+    cached_models, last_fetched_at = get_cached_provider_models(provider, "chat")
 
     discovered: List[str] = []
     if provider == "ollama":
@@ -370,7 +738,7 @@ def get_available_chat_models() -> Dict[str, Any]:
             pass
 
     models: List[str] = []
-    for candidate in [default_model, *discovered, *preset_models]:
+    for candidate in [default_model, *cached_models, *discovered]:
         if candidate and candidate not in models:
             models.append(candidate)
 
@@ -379,6 +747,30 @@ def get_available_chat_models() -> Dict[str, Any]:
         "providerLabel": provider_label,
         "defaultModel": default_model,
         "models": models,
+        "lastFetchedAt": last_fetched_at,
+    }
+
+
+async def refresh_available_chat_models() -> Dict[str, Any]:
+    """Live re-fetch models for the active chat provider using server-stored credentials."""
+    cfg = get_task_config_raw("chat")
+    res = await fetch_provider_models(
+        provider=cfg["provider"],
+        task_type="chat",
+        api_key=cfg.get("apiKey") or None,
+        base_url=cfg.get("baseUrl") or None,
+    )
+    if not res.get("success"):
+        return {
+            "success": False,
+            "error": res.get("error") or "Failed to fetch models from provider",
+            **get_available_chat_models(),
+        }
+    return {
+        "success": True,
+        "message": res.get("message") or f"Fetched {len(res.get('models') or [])} models",
+        "latencyMs": res.get("latencyMs", 0),
+        **get_available_chat_models(),
     }
 
 
@@ -456,6 +848,39 @@ def update_model_routing(
 
 
 # ─── Unified Multi-Provider Execution ────────────────────────────────────
+def _convert_messages_for_anthropic(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Convert OpenAI-style multimodal content blocks (data URI image_url) into Anthropic native blocks."""
+    out: List[Dict[str, Any]] = []
+    for m in messages:
+        if m.get("role") == "system":
+            continue
+        content = m.get("content")
+        if isinstance(content, list):
+            blocks: List[Dict[str, Any]] = []
+            for b in content:
+                if b.get("type") == "text":
+                    blocks.append({"type": "text", "text": b.get("text", "")})
+                elif b.get("type") == "image_url":
+                    url = (b.get("image_url") or {}).get("url", "")
+                    if url.startswith("data:") and ";base64," in url:
+                        header, b64_data = url.split(";base64,", 1)
+                        media_type = header.replace("data:", "", 1) or "image/jpeg"
+                        blocks.append(
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": media_type,
+                                    "data": b64_data,
+                                },
+                            }
+                        )
+            out.append({"role": m.get("role", "user"), "content": blocks})
+        else:
+            out.append({"role": m.get("role", "user"), "content": content})
+    return out
+
+
 def _anthropic_chat_sync(
     api_key: str,
     base_url: str,
@@ -466,7 +891,7 @@ def _anthropic_chat_sync(
 ) -> Dict[str, Any]:
     url = (base_url.rstrip("/") or "https://api.anthropic.com/v1") + "/messages"
     system_parts = [m["content"] for m in messages if m.get("role") == "system" and isinstance(m.get("content"), str)]
-    user_msgs = [m for m in messages if m.get("role") != "system"]
+    user_msgs = _convert_messages_for_anthropic(messages)
     body: Dict[str, Any] = {
         "model": model,
         "max_tokens": max_tokens or 1024,
@@ -497,6 +922,19 @@ def _anthropic_chat_sync(
     }
 
 
+def _effective_max_tokens(model: str, requested: Optional[int], configured: Optional[int]) -> int:
+    """Ensure reasoning/thinking models (Nemotron, DeepSeek-R1, QwQ, o1/o3, etc.) have enough tokens to finish thinking and still emit an answer."""
+    base = int(requested or configured or 1200)
+    m = (model or "").lower()
+    is_reasoning = any(
+        kw in m
+        for kw in ("nemotron", "deepseek-r1", "qwq", "reason", "thinking", "kimi", "/o1", "/o3", "o1-", "o3-", "r1-")
+    )
+    if is_reasoning and base < 4096:
+        return 4096
+    return base
+
+
 async def call_llm_task(
     task_type: str,
     messages: List[Dict[str, Any]],
@@ -515,7 +953,7 @@ async def call_llm_task(
     api_key = cfg["apiKey"]
     base_url = cfg["baseUrl"] or PROVIDER_DEFAULT_URLS.get(provider, "")
     temp = temperature if temperature is not None else cfg["temperature"]
-    max_tok = max_tokens or cfg["maxTokens"] or 1000
+    max_tok = _effective_max_tokens(model, max_tokens, cfg.get("maxTokens"))
 
     t0 = time.time()
     try:
@@ -593,10 +1031,12 @@ async def stream_llm_task(
     api_key = cfg["apiKey"]
     base_url = cfg["baseUrl"] or PROVIDER_DEFAULT_URLS.get(provider, "")
     temp = temperature if temperature is not None else cfg["temperature"]
-    max_tok = max_tokens or cfg["maxTokens"] or 1000
+    max_tok = _effective_max_tokens(model, max_tokens, cfg.get("maxTokens"))
 
     t0 = time.time()
     token_chunks = 0
+    reasoning_parts: List[str] = []
+    reasoning_signaled = False
 
     try:
         if provider == "anthropic":
@@ -625,9 +1065,35 @@ async def stream_llm_task(
             stream=True,
         )
         async for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta.content:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            rc = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+            if rc:
+                reasoning_parts.append(str(rc))
+                if not reasoning_signaled and token_chunks == 0:
+                    reasoning_signaled = True
+                    yield {
+                        "type": "status",
+                        "stage": "thinking",
+                        "label": "Reasoning through sources...",
+                        "detail": model.split("/")[-1],
+                    }
+            if delta.content:
                 token_chunks += 1
-                yield {"type": "content", "content": chunk.choices[0].delta.content}
+                yield {"type": "content", "content": delta.content}
+
+        # Never leave an empty bubble if a reasoning model spent its whole budget in reasoning_content
+        if token_chunks == 0:
+            if reasoning_parts:
+                fallback = (
+                    "The model spent its token budget on internal reasoning before writing a final answer. "
+                    "Try increasing **Max Tokens** in **Settings -> Model Router** or asking a more concise question."
+                )
+            else:
+                fallback = "The model returned an empty response. Please try again or switch models in the chat picker."
+            yield {"type": "content", "content": fallback}
+            token_chunks = len(fallback.split())
 
         latency_ms = int((time.time() - t0) * 1000)
         telemetry.record_usage(
@@ -726,11 +1192,13 @@ def embed_texts_task_sync(
         if provider == "local":
             if model not in _local_embedders:
                 from sentence_transformers import SentenceTransformer
-                from rag.local_models import resolve_local_model_source
+                from rag.local_models import require_downloaded_local_model
+                source = require_downloaded_local_model(model, task_type="embedding")
                 needs_remote = any(k in model.lower() for k in ("jina", "nomic"))
                 _local_embedders[model] = SentenceTransformer(
-                    resolve_local_model_source(model),
+                    source,
                     trust_remote_code=needs_remote,
+                    local_files_only=True,
                 )
             vecs = _local_embedders[model].encode(
                 uncached_texts,
@@ -739,13 +1207,16 @@ def embed_texts_task_sync(
             ).tolist()
         else:
             if not api_key and provider not in LOCAL_NO_KEY_PROVIDERS:
-                # Graceful fallback to local MiniLM if cloud key missing
-                fallback = "all-MiniLM-L6-v2"
+                # Try an already-downloaded local embedder if available, never auto-download
+                fallback = settings.LOCAL_EMBEDDING_MODEL
                 if fallback not in _local_embedders:
                     from sentence_transformers import SentenceTransformer
-                    _local_embedders[fallback] = SentenceTransformer(fallback)
+                    from rag.local_models import require_downloaded_local_model
+                    fb_source = require_downloaded_local_model(fallback, task_type="embedding")
+                    _local_embedders[fallback] = SentenceTransformer(fb_source, local_files_only=True)
+                fb_texts = format_texts_for_embedding_model(uncached_texts, fallback, input_type=input_type)
                 vecs = _local_embedders[fallback].encode(
-                    uncached_texts,
+                    fb_texts,
                     convert_to_numpy=True,
                     normalize_embeddings=True,
                 ).tolist()
@@ -992,25 +1463,40 @@ async def rerank_with_diagnostics(
                 max_chunks_per_doc=smart["maxChunksPerDoc"],
             )
     except Exception as e:
-        logger.warning(f"Primary reranker '{provider}:{model}' failed ({e}); falling back to local Cross-Encoder")
+        logger.warning(f"Primary reranker '{provider}:{model}' unavailable ({e}); checking already-downloaded local fallback or using Hybrid RRF")
         fallback_used = True
-        try:
-            active_provider = "local (fallback)"
-            active_model = settings.RERANKER_MODEL
-            selected, stats = await asyncio.to_thread(
-                local_cross_encoder_rerank,
-                query,
-                results,
-                top_k,
-                settings.RERANKER_MODEL,
-                min_rerank_score=smart["minRerankScore"],
-                enable_diversity=smart["enableDiversity"],
-                diversity_lambda=smart["diversityLambda"],
-                max_chunks_per_doc=smart["maxChunksPerDoc"],
-                return_stats=True,
-            )
-        except Exception as e2:
-            logger.error(f"Local fallback reranker failed ({e2}); using hybrid RRF order")
+        from rag.local_models import inspect_model_location
+        fb_path, _, _ = inspect_model_location(settings.RERANKER_MODEL)
+        if fb_path is not None and not (provider == "local" and model == settings.RERANKER_MODEL):
+            try:
+                active_provider = "local (fallback)"
+                active_model = settings.RERANKER_MODEL
+                selected, stats = await asyncio.to_thread(
+                    local_cross_encoder_rerank,
+                    query,
+                    results,
+                    top_k,
+                    settings.RERANKER_MODEL,
+                    min_rerank_score=smart["minRerankScore"],
+                    enable_diversity=smart["enableDiversity"],
+                    diversity_lambda=smart["diversityLambda"],
+                    max_chunks_per_doc=smart["maxChunksPerDoc"],
+                    return_stats=True,
+                )
+            except Exception as e2:
+                logger.warning(f"Local fallback reranker failed ({e2}); using Hybrid RRF + BM25")
+                active_provider = "rrf (fallback)"
+                active_model = "hybrid-rrf"
+                selected, stats = apply_intelligent_selection(
+                    query,
+                    results,
+                    top_k=top_k,
+                    min_rerank_score=0.0,
+                    enable_diversity=smart["enableDiversity"],
+                    diversity_lambda=smart["diversityLambda"],
+                    max_chunks_per_doc=smart["maxChunksPerDoc"],
+                )
+        else:
             active_provider = "rrf (fallback)"
             active_model = "hybrid-rrf"
             selected, stats = apply_intelligent_selection(

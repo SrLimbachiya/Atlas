@@ -34,8 +34,10 @@ class Settings(BaseSettings):
 
     # Models
     EMBEDDING_MODEL: str = "text-embedding-3-small"
+    LOCAL_EMBEDDING_MODEL: str = "intfloat/multilingual-e5-base"
+    LOCAL_EMBEDDING_DIMENSIONS: int = 768
     GENERATION_MODEL: str = "gpt-4o-mini"
-    RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    RERANKER_MODEL: str = "jinaai/jina-reranker-v2-base-multilingual"
 
     # Vector Store
     CHROMA_PERSIST_DIR: str = "./data/chroma_db"
@@ -61,7 +63,7 @@ class Settings(BaseSettings):
 
     # ATLAS Integration
     # Parser Configuration
-    PARSER_TYPE: str = "mineru"  # mineru, docling, paddleocr
+    PARSER_TYPE: str = "omni"  # omni, mineru, docling, paddleocr
     PARSE_METHOD: str = "auto"  # auto, ocr, txt
     PARSER_OUTPUT_DIR: str = "./data/parser_output"
     MINERU_BACKEND: Optional[str] = None  # pipeline, vlm-http-client

@@ -23,6 +23,36 @@ MULTILINGUAL_GROUNDING_RULE = (
     "their facts while preserving exact names, figures, dates, and inline citations [1], [2]."
 )
 
+DYNAMIC_RESPONSE_AND_CLARIFICATION_RULE = """Presentation, Clarity & Interactive Clarification Rules:
+1. Structure answers for effortless scanning:
+   - Start with a crisp 1–2 sentence direct takeaway when appropriate.
+   - Use clean bullet points with **bold lead-ins** for findings, steps, or multi-part details.
+   - Use Markdown tables when comparing multiple items, dates, records, or severities.
+   - Use callout blockquotes (`> [!NOTE]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!TIP]`) to highlight critical caveats, risks, or conflicting numbers.
+2. Dynamic visual blocks (ONLY when strictly grounded in the retrieved context and genuinely helpful — never invent values):
+   - For 2–4 headline numbers/metrics (totals, counts, dates, sizes), you may emit a JSON block tagged `atlas-metrics`:
+     ```atlas-metrics
+     [{"label": "Data Discovered", "value": "10.33 TiB", "detail": "Security test [3]", "tone": "warn"}]
+     ```
+     (tone: "default" | "info" | "success" | "warn" | "danger")
+   - For a numeric breakdown or comparison (3+ numeric categories), you may emit a JSON block tagged `atlas-chart`:
+     ```atlas-chart
+     {"title": "Findings by Severity", "unit": "issues", "items": [{"label": "Critical", "value": 4, "tone": "danger"}]}
+     ```
+3. Ask clarifying questions when ambiguous or multi-source:
+   - If the retrieved context contains **multiple distinct documents**, **conflicting figures/states/dates**, or an **ambiguous/broad request** where the user could mean different reports, scopes, or metrics: briefly present what was found across the options with citations, then ask a concise clarifying question using an `atlas-clarify` JSON block with 2–4 self-contained clickable options:
+     ```atlas-clarify
+     {"question": "Which report or scope should I focus on?", "options": [{"label": "Option A", "prompt": "Self-contained follow-up question for Option A"}]}
+     ```
+   - Otherwise, when helpful for deeper exploration, you may end with 2–3 short clickable follow-up prompts using an `atlas-followups` JSON array:
+     ```atlas-followups
+     ["Show remediation steps for the critical issues", "List all affected systems and dates"]
+     ```
+   - Write all labels, questions, and prompts in the user's language.
+4. Live Atlas Self-Awareness (Strict RBAC):
+   - You are also given a verified `[ATLAS LIVE WORKSPACE SNAPSHOT]` reflecting real-time authorized document counts, filenames, chunk totals, spaces, active models, and (for admins only) system/retrieval/governance settings.
+   - When the user asks about Atlas itself (e.g., total ingested documents, files per space, active embedding/reranker/chat models, settings, roles, storage, or server status), answer accurately and directly using the exact live numbers in `[ATLAS LIVE WORKSPACE SNAPSHOT]` (and feel free to present totals in `atlas-metrics` or a clean table). Never invent counts or reveal data outside the snapshot."""
+
 # ─── Industry-Standard Enterprise Prompt Presets ─────────────────────────
 PROMPT_PRESETS: Dict[str, Dict[str, str]] = {
     "strict_grounded": {
@@ -256,11 +286,14 @@ def update_governance_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_effective_system_prompt(custom_prompt: Optional[str] = None) -> str:
-    """Return the active system prompt with the multilingual cross-lingual rule ensured."""
+    """Return the active system prompt with multilingual and dynamic presentation/clarification rules ensured."""
     base = (custom_prompt or "").strip() or get_governance_settings().get("systemPrompt") or PROMPT_PRESETS["strict_grounded"]["prompt"]
+    parts = [base]
     if "multilingual" not in base.lower() and "same language" not in base.lower():
-        return f"{base}\n\n{MULTILINGUAL_GROUNDING_RULE}"
-    return base
+        parts.append(MULTILINGUAL_GROUNDING_RULE)
+    if "atlas-clarify" not in base.lower():
+        parts.append(DYNAMIC_RESPONSE_AND_CLARIFICATION_RULE)
+    return "\n\n".join(parts)
 
 
 # ─── Runtime Guardrails ──────────────────────────────────────────────────
