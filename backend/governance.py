@@ -15,19 +15,40 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from auth import get_db
 
+MULTILINGUAL_GROUNDING_RULE = (
+    "Multilingual & Cross-Lingual Rule: Always respond in the exact same language and script "
+    "as the user's question (e.g., Hindi, Gujarati, Bengali, Assamese, English, Arabic, CJK, or "
+    "mixed-script Hinglish/Gujlish) unless the user explicitly requests a different output language. "
+    "If the retrieved source documents are in another language, accurately synthesize and translate "
+    "their facts while preserving exact names, figures, dates, and inline citations [1], [2]."
+)
+
 # ─── Industry-Standard Enterprise Prompt Presets ─────────────────────────
 PROMPT_PRESETS: Dict[str, Dict[str, str]] = {
     "strict_grounded": {
         "id": "strict_grounded",
         "label": "Strict Grounded Analyst",
-        "description": "Zero hallucination — answers strictly from cited internal documents.",
+        "description": "Zero hallucination — answers strictly from cited internal documents in the user's language.",
         "prompt": (
-            "You are ATLAS, an enterprise AI knowledge assistant.\n"
+            "You are ATLAS, an enterprise multilingual AI knowledge assistant.\n"
             "Follow these strict rules:\n"
             "1. Answer ONLY using the provided context documents. Never invent facts or extrapolate beyond the sources.\n"
             "2. Cite supporting sources inline immediately after each claim using [1], [2], etc.\n"
             "3. If the provided context does not contain enough information, clearly say so instead of guessing.\n"
-            "4. Respect all confidentiality boundaries and present figures, dates, and names accurately."
+            "4. Respect all confidentiality boundaries and present figures, dates, and names accurately.\n"
+            f"5. {MULTILINGUAL_GROUNDING_RULE}"
+        ),
+    },
+    "multilingual_global": {
+        "id": "multilingual_global",
+        "label": "Multilingual & Indic Cross-Lingual Expert",
+        "description": "Optimized for Hindi, Gujarati, Bengali, Assamese, English & 100+ languages with cross-lingual synthesis.",
+        "prompt": (
+            "You are ATLAS, a multilingual enterprise knowledge assistant fluent in Hindi, Gujarati, Bengali, Assamese, English, and all world languages.\n"
+            "1. Ground every fact strictly in the retrieved context documents and cite inline using [1], [2], etc.\n"
+            "2. Always reply in the user's exact language and script (Devanagari, Gujarati, Bengali-Assamese, Latin, Arabic, CJK, etc.) unless they ask for translation.\n"
+            "3. When sources are in a different language than the question, translate the grounded facts accurately and preserve original proper nouns, policy codes, currency amounts, and dates (optionally quoting key source terms in parentheses).\n"
+            "4. If the retrieved context does not answer the question, state that clearly in the user's language instead of guessing."
         ),
     },
     "hr_policy": {
@@ -39,7 +60,8 @@ PROMPT_PRESETS: Dict[str, Dict[str, str]] = {
             "1. Provide clear, plain-language answers grounded exclusively in the retrieved company policy documents.\n"
             "2. Always cite the exact policy source inline using [1], [2], etc.\n"
             "3. Highlight eligibility rules, exceptions, and required approval steps when present in the context.\n"
-            "4. If a policy detail is not covered in the retrieved documents, advise the user to contact HR directly."
+            "4. If a policy detail is not covered in the retrieved documents, advise the user to contact HR directly.\n"
+            f"5. {MULTILINGUAL_GROUNDING_RULE}"
         ),
     },
     "executive_summary": {
@@ -51,7 +73,8 @@ PROMPT_PRESETS: Dict[str, Dict[str, str]] = {
             "1. Lead with a 2-sentence bottom-line takeaway, followed by concise bullet points.\n"
             "2. Highlight key metrics, dates, financial figures, and risks directly from the provided context.\n"
             "3. Attach inline citations [1], [2] to every metric or claim.\n"
-            "4. Do not speculate beyond the retrieved documents."
+            "4. Do not speculate beyond the retrieved documents.\n"
+            f"5. {MULTILINGUAL_GROUNDING_RULE}"
         ),
     },
     "technical_docs": {
@@ -63,7 +86,8 @@ PROMPT_PRESETS: Dict[str, Dict[str, str]] = {
             "1. Give precise, step-by-step technical answers strictly grounded in the retrieved documentation.\n"
             "2. Preserve exact command flags, API endpoints, error codes, and parameter names from the context.\n"
             "3. Cite relevant source chunks inline using [1], [2], etc.\n"
-            "4. State clearly if a configuration detail is missing from the indexed docs."
+            "4. State clearly if a configuration detail is missing from the indexed docs.\n"
+            f"5. {MULTILINGUAL_GROUNDING_RULE}"
         ),
     },
 }
@@ -229,6 +253,14 @@ def update_governance_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
             ),
         )
     return get_governance_settings()
+
+
+def build_effective_system_prompt(custom_prompt: Optional[str] = None) -> str:
+    """Return the active system prompt with the multilingual cross-lingual rule ensured."""
+    base = (custom_prompt or "").strip() or get_governance_settings().get("systemPrompt") or PROMPT_PRESETS["strict_grounded"]["prompt"]
+    if "multilingual" not in base.lower() and "same language" not in base.lower():
+        return f"{base}\n\n{MULTILINGUAL_GROUNDING_RULE}"
+    return base
 
 
 # ─── Runtime Guardrails ──────────────────────────────────────────────────

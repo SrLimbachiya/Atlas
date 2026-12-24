@@ -33,14 +33,29 @@ logger = logging.getLogger(__name__)
 
 TASK_TYPES = ("chat", "embedding", "retrieval", "reranker", "vision")
 
+LOCAL_NO_KEY_PROVIDERS = {"local", "ollama", "lmstudio", "vllm", "none", "llm"}
+
 PROVIDER_DEFAULT_URLS: Dict[str, str] = {
     "openai": "https://api.openai.com/v1",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "ollama": "http://localhost:11434/v1",
-    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
     "anthropic": "https://api.anthropic.com/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "ollama": "http://localhost:11434/v1",
+    "lmstudio": "http://localhost:1234/v1",
+    "vllm": "http://localhost:8001/v1",
+    "nvidia": "https://integrate.api.nvidia.com/v1",
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+    "mistral": "https://api.mistral.ai/v1",
+    "together": "https://api.together.xyz/v1",
+    "fireworks": "https://api.fireworks.ai/inference/v1",
+    "xai": "https://api.x.ai/v1",
+    "perplexity": "https://api.perplexity.ai",
+    "cerebras": "https://api.cerebras.ai/v1",
+    "sambanova": "https://api.sambanova.ai/v1",
     "cohere": "https://api.cohere.com/v2",
     "jina": "https://api.jina.ai/v1",
+    "voyage": "https://api.voyageai.com/v1",
 }
 
 PROVIDER_CATALOG: Dict[str, Dict[str, Any]] = {
@@ -48,48 +63,92 @@ PROVIDER_CATALOG: Dict[str, Dict[str, Any]] = {
         "providers": [
             {"id": "openai", "label": "OpenAI", "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o3-mini"]},
             {"id": "anthropic", "label": "Anthropic Claude", "models": ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"]},
-            {"id": "gemini", "label": "Google Gemini", "models": ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"]},
-            {"id": "ollama", "label": "Ollama (Local)", "models": ["llama3.2", "qwen2.5:7b", "mistral", "deepseek-r1:8b"]},
-            {"id": "openrouter", "label": "OpenRouter", "models": ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "google/gemini-2.0-flash-001"]},
+            {"id": "gemini", "label": "Google Gemini", "models": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]},
+            {"id": "ollama", "label": "Ollama (Local)", "models": ["llama3.2", "qwen2.5:7b", "mistral", "deepseek-r1:8b", "gemma3:4b"]},
+            {"id": "lmstudio", "label": "LM Studio (Local)", "models": ["local-model", "qwen2.5-7b-instruct", "llama-3.2-3b-instruct", "deepseek-r1-distill-qwen-7b"]},
+            {"id": "nvidia", "label": "NVIDIA NIM", "models": ["meta/llama-3.3-70b-instruct", "nvidia/llama-3.1-nemotron-70b-instruct", "deepseek-ai/deepseek-r1", "qwen/qwen2.5-72b-instruct", "mistralai/mistral-large-2-instruct"]},
+            {"id": "groq", "label": "Groq (Ultra-Fast)", "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "meta-llama/llama-4-scout-17b-16e-instruct", "qwen-qwq-32b", "deepseek-r1-distill-llama-70b"]},
+            {"id": "openrouter", "label": "OpenRouter", "models": ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "google/gemini-2.5-flash", "deepseek/deepseek-r1", "meta-llama/llama-3.3-70b-instruct"]},
+            {"id": "deepseek", "label": "DeepSeek", "models": ["deepseek-chat", "deepseek-reasoner"]},
+            {"id": "mistral", "label": "Mistral AI", "models": ["mistral-large-latest", "mistral-small-latest", "codestral-latest"]},
+            {"id": "together", "label": "Together AI", "models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo", "deepseek-ai/DeepSeek-R1"]},
+            {"id": "fireworks", "label": "Fireworks AI", "models": ["accounts/fireworks/models/llama-v3p3-70b-instruct", "accounts/fireworks/models/deepseek-r1", "accounts/fireworks/models/qwen2p5-72b-instruct"]},
+            {"id": "xai", "label": "xAI (Grok)", "models": ["grok-3", "grok-3-mini", "grok-2-latest"]},
+            {"id": "perplexity", "label": "Perplexity", "models": ["sonar", "sonar-pro", "sonar-reasoning-pro"]},
+            {"id": "cerebras", "label": "Cerebras (Ultra-Fast)", "models": ["llama-3.3-70b", "llama3.1-8b", "qwen-3-32b"]},
+            {"id": "sambanova", "label": "SambaNova", "models": ["Meta-Llama-3.3-70B-Instruct", "DeepSeek-R1", "Qwen2.5-72B-Instruct"]},
+            {"id": "vllm", "label": "vLLM / Local OpenAI Server", "models": ["default"]},
             {"id": "custom", "label": "Custom OpenAI-Compatible", "models": []},
         ]
     },
     "embedding": {
         "providers": [
+            {"id": "local", "label": "Local SentenceTransformers (Free)", "models": ["all-MiniLM-L6-v2", "BAAI/bge-small-en-v1.5", "BAAI/bge-base-en-v1.5", "Snowflake/snowflake-arctic-embed-m-v1.5", "BAAI/bge-large-en-v1.5", "intfloat/multilingual-e5-small", "intfloat/multilingual-e5-base", "intfloat/multilingual-e5-large", "BAAI/bge-m3"]},
             {"id": "openai", "label": "OpenAI", "models": ["text-embedding-3-small", "text-embedding-3-large", "text-embedding-ada-002"]},
-            {"id": "local", "label": "Local SentenceTransformers", "models": ["all-MiniLM-L6-v2", "BAAI/bge-small-en-v1.5", "BAAI/bge-base-en-v1.5", "BAAI/bge-m3"]},
-            {"id": "ollama", "label": "Ollama (Local)", "models": ["nomic-embed-text", "mxbai-embed-large", "bge-m3"]},
+            {"id": "ollama", "label": "Ollama (Local)", "models": ["nomic-embed-text", "mxbai-embed-large", "bge-m3", "snowflake-arctic-embed"]},
+            {"id": "lmstudio", "label": "LM Studio (Local)", "models": ["text-embedding-nomic-embed-text-v1.5", "text-embedding-bge-small-en-v1.5"]},
+            {"id": "nvidia", "label": "NVIDIA NIM", "models": ["nvidia/nv-embedqa-e5-v5", "nvidia/llama-3.2-nv-embedqa-1b-v2", "baai/bge-m3"]},
             {"id": "gemini", "label": "Google Gemini", "models": ["text-embedding-004"]},
-            {"id": "openrouter", "label": "OpenRouter", "models": ["openai/text-embedding-3-small"]},
+            {"id": "mistral", "label": "Mistral AI", "models": ["mistral-embed"]},
+            {"id": "voyage", "label": "Voyage AI", "models": ["voyage-3.5", "voyage-3-large", "voyage-code-3", "voyage-finance-2"]},
+            {"id": "jina", "label": "Jina AI", "models": ["jina-embeddings-v3", "jina-embeddings-v2-base-en"]},
+            {"id": "cohere", "label": "Cohere", "models": ["embed-v4.0", "embed-english-v3.0", "embed-multilingual-v3.0"]},
+            {"id": "together", "label": "Together AI", "models": ["BAAI/bge-large-en-v1.5", "togethercomputer/m2-bert-80M-8k-retrieval"]},
+            {"id": "fireworks", "label": "Fireworks AI", "models": ["nomic-ai/nomic-embed-text-v1.5"]},
+            {"id": "openrouter", "label": "OpenRouter", "models": ["openai/text-embedding-3-small", "openai/text-embedding-3-large"]},
+            {"id": "vllm", "label": "vLLM / Local OpenAI Server", "models": ["BAAI/bge-small-en-v1.5"]},
             {"id": "custom", "label": "Custom OpenAI-Compatible", "models": []},
         ]
     },
     "retrieval": {
         "providers": [
             {"id": "openai", "label": "OpenAI", "models": ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"]},
-            {"id": "gemini", "label": "Google Gemini", "models": ["gemini-2.0-flash", "gemini-2.5-flash"]},
+            {"id": "gemini", "label": "Google Gemini", "models": ["gemini-2.5-flash", "gemini-2.0-flash"]},
             {"id": "anthropic", "label": "Anthropic Claude", "models": ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"]},
             {"id": "ollama", "label": "Ollama (Local)", "models": ["qwen2.5:7b", "llama3.2", "phi4-mini"]},
-            {"id": "openrouter", "label": "OpenRouter", "models": ["openai/gpt-4o-mini", "google/gemini-2.0-flash-001"]},
+            {"id": "lmstudio", "label": "LM Studio (Local)", "models": ["local-model", "qwen2.5-7b-instruct", "llama-3.2-3b-instruct"]},
+            {"id": "nvidia", "label": "NVIDIA NIM", "models": ["meta/llama-3.3-70b-instruct", "meta/llama-3.1-8b-instruct", "qwen/qwen2.5-7b-instruct"]},
+            {"id": "groq", "label": "Groq (Ultra-Fast)", "models": ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]},
+            {"id": "openrouter", "label": "OpenRouter", "models": ["openai/gpt-4o-mini", "google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct"]},
+            {"id": "deepseek", "label": "DeepSeek", "models": ["deepseek-chat"]},
+            {"id": "mistral", "label": "Mistral AI", "models": ["mistral-small-latest", "mistral-large-latest"]},
+            {"id": "together", "label": "Together AI", "models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo"]},
+            {"id": "fireworks", "label": "Fireworks AI", "models": ["accounts/fireworks/models/llama-v3p1-8b-instruct", "accounts/fireworks/models/llama-v3p3-70b-instruct"]},
+            {"id": "xai", "label": "xAI (Grok)", "models": ["grok-3-mini", "grok-2-latest"]},
+            {"id": "cerebras", "label": "Cerebras (Ultra-Fast)", "models": ["llama3.1-8b", "llama-3.3-70b"]},
+            {"id": "sambanova", "label": "SambaNova", "models": ["Meta-Llama-3.3-70B-Instruct", "Meta-Llama-3.1-8B-Instruct"]},
+            {"id": "vllm", "label": "vLLM / Local OpenAI Server", "models": ["default"]},
             {"id": "custom", "label": "Custom OpenAI-Compatible", "models": []},
         ]
     },
     "reranker": {
         "providers": [
-            {"id": "local", "label": "Local Cross-Encoder", "models": ["cross-encoder/ms-marco-MiniLM-L-6-v2", "cross-encoder/ms-marco-MiniLM-L-12-v2", "BAAI/bge-reranker-base", "BAAI/bge-reranker-v2-m3"]},
+            {"id": "local", "label": "Local Cross-Encoder (Free)", "models": ["cross-encoder/ms-marco-MiniLM-L-6-v2", "cross-encoder/ms-marco-MiniLM-L-12-v2", "BAAI/bge-reranker-base", "BAAI/bge-reranker-large", "jinaai/jina-reranker-v2-base-multilingual", "BAAI/bge-reranker-v2-m3"]},
             {"id": "cohere", "label": "Cohere Rerank API", "models": ["rerank-v3.5", "rerank-english-v3.0", "rerank-multilingual-v3.0"]},
             {"id": "jina", "label": "Jina Reranker API", "models": ["jina-reranker-v2-base-multilingual", "jina-reranker-v1-base-en"]},
+            {"id": "voyage", "label": "Voyage AI Rerank", "models": ["rerank-2", "rerank-2-lite"]},
+            {"id": "nvidia", "label": "NVIDIA NIM Rerank", "models": ["nvidia/llama-3.2-nv-rerankqa-1b-v2", "nvidia/nv-rerankqa-mistral-4b-v3"]},
+            {"id": "together", "label": "Together AI Rerank", "models": ["Salesforce/Llama-Rank-V1"]},
             {"id": "llm", "label": "LLM Re-arranger (uses Retrieval model)", "models": ["retrieval-llm"]},
-            {"id": "none", "label": "Disabled (Vector score only)", "models": ["none"]},
+            {"id": "none", "label": "Disabled (Hybrid RRF only)", "models": ["none"]},
         ]
     },
     "vision": {
         "providers": [
             {"id": "openai", "label": "OpenAI Vision", "models": ["gpt-4o", "gpt-4o-mini", "gpt-4.1"]},
-            {"id": "gemini", "label": "Google Gemini Vision", "models": ["gemini-2.0-flash", "gemini-2.5-pro"]},
-            {"id": "anthropic", "label": "Anthropic Vision", "models": ["claude-3-5-sonnet-latest"]},
+            {"id": "gemini", "label": "Google Gemini Vision", "models": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]},
+            {"id": "anthropic", "label": "Anthropic Vision", "models": ["claude-3-5-sonnet-latest", "claude-3-7-sonnet-latest"]},
             {"id": "ollama", "label": "Ollama Vision (Local)", "models": ["qwen2.5vl", "llama3.2-vision", "llava"]},
-            {"id": "openrouter", "label": "OpenRouter Vision", "models": ["openai/gpt-4o", "google/gemini-2.0-flash-001"]},
+            {"id": "lmstudio", "label": "LM Studio Vision (Local)", "models": ["local-model", "qwen2.5-vl-7b-instruct", "llava-v1.6-mistral-7b"]},
+            {"id": "nvidia", "label": "NVIDIA NIM Vision", "models": ["meta/llama-3.2-90b-vision-instruct", "meta/llama-3.2-11b-vision-instruct", "nvidia/neva-22b"]},
+            {"id": "groq", "label": "Groq Vision", "models": ["meta-llama/llama-4-scout-17b-16e-instruct", "llama-3.2-90b-vision-preview"]},
+            {"id": "openrouter", "label": "OpenRouter Vision", "models": ["openai/gpt-4o", "google/gemini-2.5-flash", "anthropic/claude-3.5-sonnet"]},
+            {"id": "mistral", "label": "Mistral Pixtral", "models": ["pixtral-large-latest", "pixtral-12b-2409"]},
+            {"id": "together", "label": "Together AI Vision", "models": ["meta-llama/Llama-3.2-90B-Vision-Instruct-Turbo", "Qwen/Qwen2-VL-72B-Instruct"]},
+            {"id": "fireworks", "label": "Fireworks Vision", "models": ["accounts/fireworks/models/llama-v3p2-90b-vision-instruct"]},
+            {"id": "xai", "label": "xAI Grok Vision", "models": ["grok-2-vision-latest"]},
+            {"id": "sambanova", "label": "SambaNova Vision", "models": ["Llama-3.2-90B-Vision-Instruct"]},
+            {"id": "vllm", "label": "vLLM Vision (Local)", "models": ["default"]},
             {"id": "custom", "label": "Custom OpenAI-Compatible", "models": []},
         ]
     },
@@ -180,8 +239,8 @@ def _resolve_api_key(row_key: str, provider: str) -> str:
     if provider == "openai":
         env_key = (settings.OPENAI_API_KEY or "").strip()
         return "" if env_key == "sk-your-key-here" else env_key
-    if provider == "ollama":
-        return "ollama"
+    if provider in ("ollama", "lmstudio", "vllm"):
+        return provider
     return ""
 
 
@@ -256,7 +315,7 @@ def get_model_routing_public() -> Dict[str, Any]:
             "provider": raw["provider"],
             "model": raw["model"],
             "baseUrl": raw["baseUrl"],
-            "apiKeyConfigured": bool(raw["apiKey"]) or raw["provider"] in ("local", "ollama", "none", "llm"),
+            "apiKeyConfigured": bool(raw["apiKey"]) or raw["provider"] in LOCAL_NO_KEY_PROVIDERS,
             "temperature": raw["temperature"],
             "maxTokens": raw["maxTokens"],
             "dimensions": raw["dimensions"],
@@ -265,6 +324,7 @@ def get_model_routing_public() -> Dict[str, Any]:
         "tasks": tasks,
         "smartRetrieval": get_smart_retrieval_config(),
         "catalog": PROVIDER_CATALOG,
+        "defaultUrls": PROVIDER_DEFAULT_URLS,
     }
 
 
@@ -293,6 +353,19 @@ def get_available_chat_models() -> Dict[str, Any]:
                     name = m.get("name")
                     if name:
                         discovered.append(name)
+        except Exception:
+            pass
+    elif provider in ("lmstudio", "vllm"):
+        try:
+            base = (cfg.get("baseUrl") or PROVIDER_DEFAULT_URLS.get(provider, "")).rstrip("/")
+            if base:
+                req = urllib.request.Request(f"{base}/models", method="GET")
+                with urllib.request.urlopen(req, timeout=0.5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    for m in data.get("data") or []:
+                        mid = m.get("id")
+                        if mid:
+                            discovered.append(mid)
         except Exception:
             pass
 
@@ -453,9 +526,9 @@ async def call_llm_task(
             content = res["content"]
             p_tok, c_tok = res["prompt_tokens"], res["completion_tokens"]
         else:
-            if not api_key and provider != "ollama":
+            if not api_key and provider not in LOCAL_NO_KEY_PROVIDERS:
                 raise RuntimeError(f"API key not configured for '{task_type}' provider '{provider}'. Configure in Settings -> Model Router.")
-            client = AsyncOpenAI(api_key=api_key or "ollama", base_url=base_url or None)
+            client = AsyncOpenAI(api_key=api_key or provider, base_url=base_url or None)
             resp = await client.chat.completions.create(
                 model=model,
                 messages=messages,  # type: ignore[arg-type]
@@ -539,11 +612,11 @@ async def stream_llm_task(
             yield {"type": "done"}
             return
 
-        if not api_key and provider != "ollama":
+        if not api_key and provider not in LOCAL_NO_KEY_PROVIDERS:
             yield {"type": "error", "error": f"API key not configured for '{task_type}' provider '{provider}'."}
             return
 
-        client = AsyncOpenAI(api_key=api_key or "ollama", base_url=base_url or None)
+        client = AsyncOpenAI(api_key=api_key or provider, base_url=base_url or None)
         stream = await client.chat.completions.create(
             model=model,
             messages=messages,  # type: ignore[arg-type]
@@ -588,9 +661,38 @@ async def stream_llm_task(
 _local_embedders: Dict[str, Any] = {}
 
 
+def evict_local_embedder(model_id: str) -> None:
+    _local_embedders.pop(model_id, None)
+
+
+def format_texts_for_embedding_model(
+    texts: List[str],
+    model_name: str,
+    input_type: str = "passage",
+) -> List[str]:
+    """
+    Apply official retrieval instruction prefixes required by asymmetric embedding families:
+    - intfloat/multilingual-e5-* / intfloat/e5-*: 'query: ' vs 'passage: '
+    - BAAI/bge-*-en-v1.5 & Snowflake/snowflake-arctic-embed-*: query retrieval prompt only
+    - BAAI/bge-m3 & MiniLM: no prefix required
+    """
+    m = (model_name or "").lower()
+    if "e5-" in m or m.endswith("-e5") or "/e5" in m:
+        prefix = "query: " if input_type == "query" else "passage: "
+        return [t if t.startswith(prefix) else f"{prefix}{t}" for t in texts]
+    if input_type == "query" and (
+        ("bge-" in m and "-en-v1.5" in m)
+        or "snowflake-arctic-embed" in m
+    ):
+        prefix = "Represent this sentence for searching relevant passages: "
+        return [t if t.startswith(prefix) else f"{prefix}{t}" for t in texts]
+    return texts
+
+
 def embed_texts_task_sync(
     texts: List[str],
     *,
+    input_type: str = "passage",
     user_id: str = "system",
     username: str = "system",
     space_id: str = "general",
@@ -604,12 +706,13 @@ def embed_texts_task_sync(
     base_url = cfg["baseUrl"] or PROVIDER_DEFAULT_URLS.get(provider, "")
 
     t0 = time.time()
-    cache_model_key = f"{provider}:{model}"
+    formatted_texts = format_texts_for_embedding_model(texts, model, input_type=input_type) if provider == "local" else texts
+    cache_model_key = f"{provider}:{model}:{input_type}"
     results: List[Optional[List[float]]] = []
     uncached_texts: List[str] = []
     uncached_indices: List[int] = []
 
-    for i, text in enumerate(texts):
+    for i, text in enumerate(formatted_texts):
         ck = get_embedding_cache_key(text, cache_model_key)
         cached = embedding_cache.get(ck)
         if cached is not None:
@@ -623,23 +726,42 @@ def embed_texts_task_sync(
         if provider == "local":
             if model not in _local_embedders:
                 from sentence_transformers import SentenceTransformer
-                _local_embedders[model] = SentenceTransformer(model)
-            vecs = _local_embedders[model].encode(uncached_texts, convert_to_numpy=True).tolist()
+                from rag.local_models import resolve_local_model_source
+                needs_remote = any(k in model.lower() for k in ("jina", "nomic"))
+                _local_embedders[model] = SentenceTransformer(
+                    resolve_local_model_source(model),
+                    trust_remote_code=needs_remote,
+                )
+            vecs = _local_embedders[model].encode(
+                uncached_texts,
+                convert_to_numpy=True,
+                normalize_embeddings=True,
+            ).tolist()
         else:
-            if not api_key and provider != "ollama":
+            if not api_key and provider not in LOCAL_NO_KEY_PROVIDERS:
                 # Graceful fallback to local MiniLM if cloud key missing
                 fallback = "all-MiniLM-L6-v2"
                 if fallback not in _local_embedders:
                     from sentence_transformers import SentenceTransformer
                     _local_embedders[fallback] = SentenceTransformer(fallback)
-                vecs = _local_embedders[fallback].encode(uncached_texts, convert_to_numpy=True).tolist()
+                vecs = _local_embedders[fallback].encode(
+                    uncached_texts,
+                    convert_to_numpy=True,
+                    normalize_embeddings=True,
+                ).tolist()
             else:
-                client = OpenAI(api_key=api_key or "ollama", base_url=base_url or None)
-                resp = client.embeddings.create(model=model, input=uncached_texts)
+                client = OpenAI(api_key=api_key or provider, base_url=base_url or None)
+                extra: Dict[str, Any] = {}
+                if provider == "nvidia":
+                    extra["extra_body"] = {
+                        "input_type": "query" if input_type == "query" or len(uncached_texts) == 1 else "passage",
+                        "truncate": "END",
+                    }
+                resp = client.embeddings.create(model=model, input=uncached_texts, **extra)
                 vecs = [d.embedding for d in resp.data]
 
         for idx, vec in zip(uncached_indices, vecs):
-            ck = get_embedding_cache_key(texts[idx], cache_model_key)
+            ck = get_embedding_cache_key(formatted_texts[idx], cache_model_key)
             embedding_cache.set(ck, vec)
             results[idx] = vec
 
@@ -667,6 +789,41 @@ def _api_rerank_sync(
     query: str,
     results: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
+    from rag.reranker import sigmoid
+
+    if provider == "nvidia":
+        # NVIDIA NIM Rerank endpoint & schema
+        if base_url and "reranking" in base_url:
+            url = base_url
+        else:
+            slug = model.replace("/", "/")
+            url = f"https://ai.api.nvidia.com/v1/retrieval/{slug}/reranking"
+        payload: Dict[str, Any] = {
+            "model": model,
+            "query": {"text": query},
+            "passages": [{"text": r["content"]} for r in results],
+            "truncate": "END",
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        ranked = []
+        for item in data.get("rankings", []):
+            idx = item.get("index", 0)
+            if 0 <= idx < len(results):
+                r = dict(results[idx])
+                logit = float(item.get("logit", 0.0))
+                r["rerank_score"] = round(sigmoid(logit), 4)
+                r["reranker_used"] = True
+                r["reranker_provider"] = f"nvidia:{model}"
+                ranked.append(r)
+        return ranked
+
     url = (base_url.rstrip("/") or PROVIDER_DEFAULT_URLS.get(provider, "")) + "/rerank"
     payload = {
         "model": model,
@@ -674,6 +831,8 @@ def _api_rerank_sync(
         "documents": [r["content"] for r in results],
         "top_n": len(results),
     }
+    if provider == "voyage":
+        payload["top_k"] = payload.pop("top_n")
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -683,7 +842,8 @@ def _api_rerank_sync(
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     ranked = []
-    for item in data.get("results", []):
+    items = data.get("results") or data.get("data") or []
+    for item in items:
         idx = item.get("index", 0)
         if 0 <= idx < len(results):
             r = dict(results[idx])
@@ -765,7 +925,7 @@ async def rerank_with_diagnostics(
                 max_chunks_per_doc=smart["maxChunksPerDoc"],
                 return_stats=True,
             )
-        elif provider in ("cohere", "jina"):
+        elif provider in ("cohere", "jina", "voyage", "nvidia", "together"):
             if not cfg["apiKey"]:
                 raise RuntimeError(f"{provider} API key not configured")
             scored = await asyncio.to_thread(
@@ -917,13 +1077,15 @@ async def enhance_query_for_retrieval(
         if smart["enableHyde"]:
             prompt = (
                 "Write a concise, factual 2-3 sentence passage that would directly answer the following question "
-                "from an internal knowledge base (do not add preamble):\n\n"
+                "from an internal knowledge base. Preserve the exact language and script of the question "
+                "(e.g., Hindi, Gujarati, Bengali, Assamese, English, etc.) and do not add preamble:\n\n"
                 f"Question: {query}"
             )
         else:
             prompt = (
-                "Rewrite the user's question into a clear, keyword-rich search query for semantic document retrieval. "
-                "Return ONLY the rewritten query:\n\n"
+                "Rewrite the user's question into a clear, keyword-rich search query for multilingual semantic document retrieval. "
+                "Preserve the original language/script, proper nouns, numbers, and dates (you may keep key terms in both the "
+                "original language and English if helpful for cross-lingual matching). Return ONLY the rewritten query:\n\n"
                 f"Original: {query}"
             )
         res = await call_llm_task(

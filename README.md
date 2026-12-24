@@ -232,7 +232,7 @@ Atlas/
 | :--- | :--- |
 | **Backend** | Python 3.10+, FastAPI, Uvicorn, Pydantic v2, SQLite (WAL), ChromaDB, LightRAG, RAG-Anything, SentenceTransformers, DiskCache, PyPDF |
 | **Frontend** | React 18, TypeScript, Vite 5, Tailwind CSS, shadcn/ui (Radix UI), TanStack Query, Zustand, Lucide Icons, DOMPurify, Marked, Vite PWA (Workbox) |
-| **AI Providers** | OpenAI, Anthropic Claude, Google Gemini, Ollama (Local), OpenRouter, Cohere Rerank, Jina Reranker, Local Cross-Encoder & SentenceTransformers |
+| **AI Providers** | OpenAI, Anthropic Claude, Google Gemini, Ollama, LM Studio, NVIDIA NIM, Groq, OpenRouter, DeepSeek, Mistral AI, Together AI, Fireworks AI, xAI Grok, Perplexity, Cerebras, SambaNova, Cohere, Jina AI, Voyage AI, vLLM, Local SentenceTransformers & Cross-Encoder |
 
 ---
 

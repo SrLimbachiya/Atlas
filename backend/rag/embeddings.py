@@ -96,11 +96,18 @@ class LocalEmbeddingProvider(EmbeddingProvider):
     def model(self):
         if self._model is None:
             from sentence_transformers import SentenceTransformer
-            self._model = SentenceTransformer(self.model_name)
+            from rag.local_models import resolve_local_model_source
+            needs_remote = any(k in self.model_name.lower() for k in ("jina", "nomic"))
+            self._model = SentenceTransformer(
+                resolve_local_model_source(self.model_name),
+                trust_remote_code=needs_remote,
+            )
         return self._model
 
-    def embed(self, texts: List[str]) -> List[List[float]]:
-        embeddings = self.model.encode(texts, convert_to_numpy=True)
+    def embed(self, texts: List[str], input_type: str = "passage") -> List[List[float]]:
+        from rag.model_router import format_texts_for_embedding_model
+        formatted = format_texts_for_embedding_model(texts, self.model_name, input_type=input_type)
+        embeddings = self.model.encode(formatted, convert_to_numpy=True, normalize_embeddings=True)
         return embeddings.tolist()
 
 

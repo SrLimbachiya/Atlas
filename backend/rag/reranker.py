@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import unicodedata
 from collections import Counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -26,18 +27,113 @@ logger = logging.getLogger(__name__)
 # Cache Cross-Encoder models keyed by model_name so switching models works dynamically
 _reranker_models: Dict[str, Any] = {}
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+# High-frequency function words across English + major Indic languages (Hindi, Gujarati, Bengali, Assamese)
 _STOPWORDS: Set[str] = {
+    # English
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "he",
     "in", "is", "it", "its", "of", "on", "or", "that", "the", "to", "was", "were",
     "will", "with", "what", "who", "when", "where", "why", "how", "show", "me", "all",
+    # Hindi (Devanagari)
+    "का", "के", "की", "को", "में", "से", "पर", "है", "हैं", "था", "थे", "थी",
+    "और", "या", "यह", "वह", "इस", "उस", "एक", "ने", "भी", "हो", "कर", "कि",
+    # Gujarati
+    "ના", "ની", "નું", "ને", "માં", "થી", "પર", "છે", "હતું", "હતા", "અને",
+    "કે", "આ", "તે", "એક", "પણ", "હોય", "માટે", "સાથે",
+    # Bengali / Assamese
+    "এর", "এই", "সেই", "এবং", "ও", "বা", "কিন্তু", "যে", "থেকে", "জন্য", "হয়",
+    "করে", "করা", "একটি", "আছে", "ছিল", "আৰু", "হয়", "পৰা", "বাবে", "এটা",
 }
 
 
+def _is_cjk_or_unspaced(ch: str) -> bool:
+    """Detect CJK ideographs / Japanese kana / Thai / Lao / Myanmar / Khmer (scripts without word spaces)."""
+    cp = ord(ch)
+    return (
+        0x4E00 <= cp <= 0x9FFF      # CJK Unified Ideographs
+        or 0x3400 <= cp <= 0x4DBF   # CJK Extension A
+        or 0x3040 <= cp <= 0x30FF   # Hiragana & Katakana
+        or 0xAC00 <= cp <= 0xD7AF   # Hangul Syllables
+        or 0x0E00 <= cp <= 0x0E7F   # Thai
+        or 0x0E80 <= cp <= 0x0EFF   # Lao
+        or 0x1000 <= cp <= 0x109F   # Myanmar
+        or 0x1780 <= cp <= 0x17FF   # Khmer
+    )
+
+
+def normalize_multilingual_text(text: str, *, normalize_digits: bool = False) -> str:
+    """Canonical Unicode NFC normalization preserving Indic ZWJ/ZWNJ ligatures."""
+    if not text:
+        return ""
+    cleaned = unicodedata.normalize("NFC", text)
+    if normalize_digits:
+        out_chars: List[str] = []
+        for ch in cleaned:
+            if ch.isdigit() and not ("0" <= ch <= "9"):
+                try:
+                    out_chars.append(str(unicodedata.digit(ch)))
+                    continue
+                except ValueError:
+                    pass
+            out_chars.append(ch)
+        cleaned = "".join(out_chars)
+    return cleaned
+
+
 def tokenize(text: str, drop_stopwords: bool = True) -> List[str]:
-    tokens = _TOKEN_RE.findall((text or "").lower())
+    """
+    Unicode-aware multilingual tokenizer supporting Latin, Indic (Hindi, Gujarati,
+    Bengali, Assamese, Tamil, Telugu, etc.), Arabic, Cyrillic, Greek, and CJK/Thai scripts.
+    - Preserves combining vowel signs / matras (Unicode category M*) & Indic ZWJ/ZWNJ.
+    - Normalizes Unicode decimal digits (e.g. २०२६ / ૨૦૨૬ / ২০২৬ -> 2026) for cross-script matching.
+    - Generates character bigrams for unspaced scripts (CJK/Thai).
+    """
+    norm = normalize_multilingual_text(text, normalize_digits=True).casefold()
+    if not norm:
+        return []
+
+    tokens: List[str] = []
+    word_buf: List[str] = []
+    cjk_buf: List[str] = []
+
+    def _flush_word() -> None:
+        if word_buf:
+            tok = "".join(word_buf).strip("\u200c\u200d")
+            if tok:
+                tokens.append(tok)
+            word_buf.clear()
+
+    def _flush_cjk() -> None:
+        if not cjk_buf:
+            return
+        if len(cjk_buf) == 1:
+            tokens.append(cjk_buf[0])
+        else:
+            for i in range(len(cjk_buf) - 1):
+                tokens.append(cjk_buf[i] + cjk_buf[i + 1])
+        cjk_buf.clear()
+
+    for ch in norm:
+        if _is_cjk_or_unspaced(ch):
+            _flush_word()
+            cjk_buf.append(ch)
+            continue
+
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "M", "N") or (ch in ("\u200c", "\u200d") and word_buf):
+            _flush_cjk()
+            word_buf.append(ch)
+        else:
+            _flush_word()
+            _flush_cjk()
+
+    _flush_word()
+    _flush_cjk()
+
     if drop_stopwords:
-        filtered = [t for t in tokens if t not in _STOPWORDS and len(t) > 1]
+        filtered = [
+            t for t in tokens
+            if t not in _STOPWORDS and (len(t) > 1 or _is_cjk_or_unspaced(t[0]))
+        ]
         return filtered or tokens
     return tokens
 
@@ -160,39 +256,46 @@ def fuse_hybrid_rrf(
 
 
 # ─── Cross-Encoder Model Management ──────────────────────────────────────
+def evict_reranker_model(model_name: str) -> None:
+    _reranker_models.pop(model_name, None)
+
+
 def get_reranker_model(model_name: Optional[str] = None):
-    """Get or lazily load a CrossEncoder cached by exact model_name."""
+    """Get or lazily load a CrossEncoder cached by exact model_name (prefers project-local folder)."""
     target = model_name or settings.RERANKER_MODEL
     if target not in _reranker_models:
         from sentence_transformers import CrossEncoder
+        from rag.local_models import resolve_local_model_source
 
-        logger.info(f"Loading Cross-Encoder reranker model: {target}")
-        _reranker_models[target] = CrossEncoder(target)
+        source = resolve_local_model_source(target)
+        needs_remote = any(k in target.lower() for k in ("jina", "nomic", "minicpm"))
+        logger.info(f"Loading Cross-Encoder reranker model: {target} (source={source}, trust_remote_code={needs_remote})")
+        _reranker_models[target] = CrossEncoder(source, trust_remote_code=needs_remote)
     return _reranker_models[target]
 
 
 def _exact_match_boost(query: str, content: str, metadata: Dict[str, Any]) -> float:
-    """Small precision boost (up to +0.08) when exact quoted phrases, numbers, or filename match."""
-    q_low = (query or "").lower().strip()
-    c_low = (content or "").lower()
-    src_low = str((metadata or {}).get("source_name", "")).lower()
+    """Small precision boost (up to +0.08) for exact quoted phrases, cross-script numbers, or filename hints."""
+    q_low = normalize_multilingual_text(query or "", normalize_digits=True).casefold().strip()
+    c_low = normalize_multilingual_text(content or "", normalize_digits=True).casefold()
+    src_low = normalize_multilingual_text(str((metadata or {}).get("source_name", "")), normalize_digits=True).casefold()
     boost = 0.0
 
-    # Quoted exact phrases in query
-    for phrase in re.findall(r'"([^"]{3,})"', q_low):
+    # Quoted exact phrases in query (supports Unicode quotes too)
+    for phrase in re.findall(r'["“”]([^"“”]{2,})["“”]', q_low):
         if phrase in c_low:
             boost += 0.05
 
-    # Years / IDs / numeric codes (e.g., 2026, Q4, EMP-104)
+    # Years / IDs / numeric codes (works cross-script because Indic/Arabic digits are normalized to 0-9)
     codes = re.findall(r"\b(?:[a-z]+[-_]?\d+|\d{4})\b", q_low)
     if codes:
         hits = sum(1 for code in set(codes) if code in c_low or code in src_low)
         boost += min(0.05, 0.025 * hits)
 
-    # Filename hint match
+    # Filename hint match (works in any script)
     if src_low:
         src_stem = re.sub(r"\.[a-z0-9]+$", "", src_low)
-        src_tokens = [t for t in tokenize(src_stem) if len(t) >= 3]
+        src_tokens = [t for t in tokenize(src_stem) if len(t) >= 2]
         q_tokens = set(tokenize(q_low))
         if src_tokens and any(t in q_tokens for t in src_tokens):
             boost += 0.03

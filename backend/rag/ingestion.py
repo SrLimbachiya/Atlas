@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import os
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -29,27 +30,76 @@ class DocumentChunk(BaseModel):
     metadata: Dict[str, Any]
 
 
+def clean_multilingual_text(text: str) -> str:
+    """
+    Normalize extracted document text to Unicode NFC for consistent Indic/CJK/Arabic/Latin handling.
+    Strips BOM, null bytes, and soft hyphens while strictly preserving ZWJ/ZWNJ (essential for Indic ligatures).
+    """
+    if not text:
+        return ""
+    text = text.replace("\ufeff", "").replace("\x00", "").replace("\u00ad", "")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return unicodedata.normalize("NFC", text)
+
+
+def _extract_pdf_with_pypdfium2(file_path: Path) -> Tuple[str, int]:
+    """Extract UTF-8 text via PDFium (superior ToUnicode CMap support for Indic/CJK PDFs)."""
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(str(file_path))
+        pages_text: List[str] = []
+        n_pages = len(pdf)
+        for i in range(n_pages):
+            page = pdf[i]
+            textpage = page.get_textpage()
+            pages_text.append(textpage.get_text_range() or "")
+            textpage.close()
+            page.close()
+        pdf.close()
+        return "\n".join(pages_text), n_pages
+    except Exception:
+        return "", 0
+
+
 def extract_text_from_file(file_path: Path) -> Tuple[str, Dict[str, Any]]:
-    """Extract text content from a file based on extension."""
+    """Extract Unicode-normalized text content from a file based on extension."""
     suffix = file_path.suffix.lower()
-    metadata = {"extension": suffix}
+    metadata: Dict[str, Any] = {"extension": suffix}
 
     try:
-        if suffix in [".txt", ".md", ".py", ".js", ".ts", ".json", ".yaml", ".yml"]:
-            with open(file_path, "r", encoding="utf-8") as f:
+        if suffix in [".txt", ".md", ".py", ".js", ".ts", ".json", ".yaml", ".yml", ".csv", ".tsv"]:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
 
         elif suffix == ".pdf":
-            with open(file_path, "rb") as f:
-                reader = pypdf.PdfReader(f)
-                content = "\n".join(page.extract_text() or "" for page in reader.pages)
-                metadata["pages"] = len(reader.pages)
+            pdfium_text, pdfium_pages = _extract_pdf_with_pypdfium2(file_path)
+            pypdf_text = ""
+            pypdf_pages = 0
+            try:
+                with open(file_path, "rb") as f:
+                    reader = pypdf.PdfReader(f)
+                    pypdf_text = "\n".join(page.extract_text() or "" for page in reader.pages)
+                    pypdf_pages = len(reader.pages)
+            except Exception:
+                pass
+
+            # Prefer PDFium when it yields richer text (especially Indic/CJK CMaps); fallback to pypdf
+            if len(pdfium_text.strip()) >= len(pypdf_text.strip()) * 0.9 and pdfium_text.strip():
+                content = pdfium_text
+                metadata["pages"] = pdfium_pages or pypdf_pages
+                metadata["pdf_extractor"] = "pypdfium2"
+            else:
+                content = pypdf_text or pdfium_text
+                metadata["pages"] = pypdf_pages or pdfium_pages
+                metadata["pdf_extractor"] = "pypdf"
 
         else:
-            # Try as text
-            with open(file_path, "r", encoding="utf-8") as f:
+            # Try as UTF-8 text
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
 
+        content = clean_multilingual_text(content)
         metadata["file_size"] = file_path.stat().st_size
         return content, metadata
 
@@ -58,52 +108,122 @@ def extract_text_from_file(file_path: Path) -> Tuple[str, Dict[str, Any]]:
         raise
 
 
+def _snap_overlap_boundary(text: str, overlap: int) -> str:
+    """Take a trailing overlap slice without splitting a Unicode combining mark (Indic matra) from its base letter."""
+    if overlap <= 0 or not text:
+        return ""
+    if len(text) <= overlap:
+        return text
+    start = len(text) - overlap
+    # Step forward past any leading combining marks (M*) or ZWJ/ZWNJ so we never start with a dangling matra
+    while start < len(text) and (
+        unicodedata.category(text[start]).startswith("M")
+        or text[start] in ("\u200c", "\u200d")
+    ):
+        start += 1
+    return text[start:]
+
+
 def chunk_text(
     text: str,
     chunk_size: int = 500,
     chunk_overlap: int = 50,
 ) -> List[str]:
-    """Split text into overlapping chunks using recursive character splitting."""
-    if not text.strip():
+    """
+    Recursively split multilingual text into overlapping chunks respecting paragraph and
+    sentence boundaries across Latin, Indic (Hindi/Bengali/Assamese Purnaviram । / ॥),
+    Gujarati, Arabic/Urdu (؟ / ۔), and CJK (。 / ！ / ？) scripts.
+    """
+    cleaned = clean_multilingual_text(text)
+    if not cleaned.strip():
         return []
 
-    # Simple recursive character splitting
-    separators = ["\n\n", "\n", ". ", " ", ""]
+    separators = [
+        "\n\n",
+        "\n",
+        "। ", "।", "॥",       # Devanagari, Bengali, Assamese sentence terminators
+        "。", "！", "？",       # CJK sentence terminators
+        "؟", "۔",              # Arabic / Urdu sentence terminators
+        ". ", "! ", "? ", "; ",
+        " ",
+        "",
+    ]
 
-    def _split(text: str, separators: List[str]) -> List[str]:
-        if not separators:
-            return [text]
+    def _split_recursive(segment: str, seps: List[str]) -> List[str]:
+        if len(segment) <= chunk_size:
+            return [segment] if segment.strip() else []
+        if not seps:
+            # Hard character slice as last resort (respecting combining marks)
+            out: List[str] = []
+            pos = 0
+            while pos < len(segment):
+                end = min(pos + chunk_size, len(segment))
+                while end < len(segment) and (
+                    unicodedata.category(segment[end]).startswith("M")
+                    or segment[end] in ("\u200c", "\u200d")
+                ):
+                    end += 1
+                piece = segment[pos:end].strip()
+                if piece:
+                    out.append(piece)
+                pos = end
+            return out
 
-        sep = separators[0]
+        sep = seps[0]
+        next_seps = seps[1:]
+
         if sep == "":
-            return list(text)
+            return _split_recursive(segment, [])
+        if sep not in segment:
+            return _split_recursive(segment, next_seps)
 
-        parts = text.split(sep)
-        chunks = []
+        raw_parts = segment.split(sep)
+        # Re-attach sentence-ending punctuation to the left part so sentences stay readable
+        keep_sep = sep not in ("\n\n", "\n", " ")
+        parts: List[str] = []
+        for idx, p in enumerate(raw_parts):
+            if keep_sep and idx < len(raw_parts) - 1:
+                parts.append(p + sep)
+            else:
+                parts.append(p)
+
+        joiner = "" if keep_sep else sep
+        chunks: List[str] = []
         current = ""
 
         for part in parts:
-            if len(current) + len(part) + len(sep) <= chunk_size:
-                current += (sep if current else "") + part
+            if not part:
+                continue
+            if len(part) > chunk_size:
+                if current.strip():
+                    chunks.append(current.strip())
+                    current = ""
+                chunks.extend(_split_recursive(part, next_seps))
+                continue
+
+            candidate = (current + joiner + part) if current else part
+            if len(candidate) <= chunk_size:
+                current = candidate
             else:
-                if current:
-                    chunks.append(current)
+                if current.strip():
+                    chunks.append(current.strip())
                 current = part
 
-        if current:
-            chunks.append(current)
-
-        # Handle overlap
-        if chunk_overlap > 0 and len(chunks) > 1:
-            overlapped = [chunks[0]]
-            for i in range(1, len(chunks)):
-                prev_end = chunks[i - 1][-chunk_overlap:] if len(chunks[i - 1]) > chunk_overlap else chunks[i - 1]
-                overlapped.append(prev_end + chunks[i])
-            return overlapped
+        if current.strip():
+            chunks.append(current.strip())
 
         return chunks
 
-    return _split(text, separators)
+    base_chunks = _split_recursive(cleaned, separators)
+    if chunk_overlap > 0 and len(base_chunks) > 1:
+        overlapped = [base_chunks[0]]
+        for i in range(1, len(base_chunks)):
+            prev_tail = _snap_overlap_boundary(base_chunks[i - 1], chunk_overlap).strip()
+            combined = f"{prev_tail} {base_chunks[i]}".strip() if prev_tail else base_chunks[i]
+            overlapped.append(combined)
+        return overlapped
+
+    return base_chunks
 
 
 def create_chunks(

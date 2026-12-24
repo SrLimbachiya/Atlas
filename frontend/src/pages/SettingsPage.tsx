@@ -8,14 +8,18 @@ import {
   ArrowUp,
   CheckCircle2,
   Cpu,
+  Download,
   FileCode2,
   FlaskConical,
+  HardDrive,
   Layers,
   Loader2,
   Monitor,
   Moon,
   Palette,
   Play,
+  Plus,
+  RefreshCw,
   Save,
   Search,
   ShieldCheck,
@@ -32,6 +36,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
 import {
   Select,
   SelectContent,
@@ -46,6 +51,9 @@ import {
   useAdminGovernance,
   useClearCache,
   useConfig,
+  useDeleteLocalModel,
+  useDownloadLocalModel,
+  useLocalModels,
   useModelRouting,
   useRerankSandbox,
   useTestTaskModel,
@@ -57,6 +65,7 @@ import {
   MODEL_OPTIONS,
   type Config,
   type GovernanceSettings,
+  type LocalModelRecord,
   type RerankSandboxResponse,
   type SmartRetrievalConfig,
   type TaskModelConfig,
@@ -155,6 +164,22 @@ const SINGLE_PROVIDER_PRESETS: Record<
       reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
     }),
   },
+  lmstudio: {
+    label: 'LM Studio (100% Free & Offline Local)',
+    note: 'Connects to LM Studio local server (port 1234) for Chat/Retrieval/Embeddings/Vision + Local Cross-Encoder. Auto-detects loaded models!',
+    needsKey: false,
+    defaultBaseUrl: 'http://localhost:1234/v1',
+    buildTasks: (_, baseUrl) => {
+      const url = baseUrl.trim() || 'http://localhost:1234/v1';
+      return {
+        chat: { provider: 'lmstudio', model: 'local-model', baseUrl: url },
+        embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+        retrieval: { provider: 'lmstudio', model: 'local-model', baseUrl: url },
+        vision: { provider: 'lmstudio', model: 'local-model', baseUrl: url },
+        reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+      };
+    },
+  },
   ollama: {
     label: 'Ollama (100% Free & Offline Local)',
     note: 'Zero API cost — uses local Ollama models (llama3.2, nomic-embed-text, qwen2.5vl) + Local Cross-Encoder.',
@@ -170,6 +195,112 @@ const SINGLE_PROVIDER_PRESETS: Record<
         reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
       };
     },
+  },
+  nvidia: {
+    label: 'NVIDIA NIM (1 Key for All Tasks)',
+    note: 'Uses Llama 3.3 70B (Chat/Retrieval), NV-EmbedQA (Embedding), Llama 3.2 Vision, and NVIDIA NIM Reranker.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'nvidia', model: 'meta/llama-3.3-70b-instruct', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey },
+      embedding: { provider: 'nvidia', model: 'nvidia/nv-embedqa-e5-v5', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey, dimensions: 1024 },
+      retrieval: { provider: 'nvidia', model: 'meta/llama-3.1-8b-instruct', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey },
+      vision: { provider: 'nvidia', model: 'meta/llama-3.2-90b-vision-instruct', baseUrl: 'https://integrate.api.nvidia.com/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  groq: {
+    label: 'Groq (Ultra-Fast LPU + Free Local Embeddings)',
+    note: 'Blazing-fast Llama 3.3 70B & Llama 4 Scout Vision on Groq, paired with free Local SentenceTransformers embeddings & Local Cross-Encoder.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'groq', model: 'llama-3.3-70b-versatile', baseUrl: 'https://api.groq.com/openai/v1', apiKey },
+      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      retrieval: { provider: 'groq', model: 'llama-3.1-8b-instant', baseUrl: 'https://api.groq.com/openai/v1', apiKey },
+      vision: { provider: 'groq', model: 'meta-llama/llama-4-scout-17b-16e-instruct', baseUrl: 'https://api.groq.com/openai/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  deepseek: {
+    label: 'DeepSeek (+ Free Local Embeddings)',
+    note: 'Uses deepseek-chat for Chat/Retrieval paired with free Local SentenceTransformers embeddings & Local Cross-Encoder.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', apiKey },
+      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      retrieval: { provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  mistral: {
+    label: 'Mistral AI (1 Key for Everything)',
+    note: 'Uses mistral-large-latest (Chat), mistral-small-latest (Retrieval), mistral-embed (Embeddings), and Pixtral (Vision).',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'mistral', model: 'mistral-large-latest', baseUrl: 'https://api.mistral.ai/v1', apiKey },
+      embedding: { provider: 'mistral', model: 'mistral-embed', baseUrl: 'https://api.mistral.ai/v1', apiKey, dimensions: 1024 },
+      retrieval: { provider: 'mistral', model: 'mistral-small-latest', baseUrl: 'https://api.mistral.ai/v1', apiKey },
+      vision: { provider: 'mistral', model: 'pixtral-large-latest', baseUrl: 'https://api.mistral.ai/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  together: {
+    label: 'Together AI (1 Key for Everything)',
+    note: 'Uses Llama 3.3 70B Turbo, BGE-Large embeddings, Llama 3.2 Vision, and free Local Cross-Encoder.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'together', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', baseUrl: 'https://api.together.xyz/v1', apiKey },
+      embedding: { provider: 'together', model: 'BAAI/bge-large-en-v1.5', baseUrl: 'https://api.together.xyz/v1', apiKey, dimensions: 1024 },
+      retrieval: { provider: 'together', model: 'meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo', baseUrl: 'https://api.together.xyz/v1', apiKey },
+      vision: { provider: 'together', model: 'meta-llama/Llama-3.2-90B-Vision-Instruct-Turbo', baseUrl: 'https://api.together.xyz/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  fireworks: {
+    label: 'Fireworks AI (Fast Open Weights)',
+    note: 'Uses Fireworks Llama 3.3 70B, Nomic embeddings, Llama 3.2 Vision, and free Local Cross-Encoder.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'fireworks', model: 'accounts/fireworks/models/llama-v3p3-70b-instruct', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKey },
+      embedding: { provider: 'fireworks', model: 'nomic-ai/nomic-embed-text-v1.5', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKey, dimensions: 768 },
+      retrieval: { provider: 'fireworks', model: 'accounts/fireworks/models/llama-v3p1-8b-instruct', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKey },
+      vision: { provider: 'fireworks', model: 'accounts/fireworks/models/llama-v3p2-90b-vision-instruct', baseUrl: 'https://api.fireworks.ai/inference/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  xai: {
+    label: 'xAI Grok (+ Free Local Embeddings)',
+    note: 'Uses Grok 3 / Grok 3 Mini / Grok 2 Vision with free Local SentenceTransformers embeddings & Local Cross-Encoder.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'xai', model: 'grok-3-mini', baseUrl: 'https://api.x.ai/v1', apiKey },
+      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      retrieval: { provider: 'xai', model: 'grok-3-mini', baseUrl: 'https://api.x.ai/v1', apiKey },
+      vision: { provider: 'xai', model: 'grok-2-vision-latest', baseUrl: 'https://api.x.ai/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  cerebras: {
+    label: 'Cerebras (Ultra-Fast + Free Local Embeddings)',
+    note: 'Ultra-fast Cerebras Llama 3.3 70B paired with free Local SentenceTransformers embeddings & Local Cross-Encoder.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'cerebras', model: 'llama-3.3-70b', baseUrl: 'https://api.cerebras.ai/v1', apiKey },
+      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      retrieval: { provider: 'cerebras', model: 'llama3.1-8b', baseUrl: 'https://api.cerebras.ai/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
+  },
+  sambanova: {
+    label: 'SambaNova (+ Free Local Embeddings)',
+    note: 'Fast SambaNova Llama 3.3 70B & Vision paired with free Local SentenceTransformers embeddings & Local Cross-Encoder.',
+    needsKey: true,
+    buildTasks: (apiKey) => ({
+      chat: { provider: 'sambanova', model: 'Meta-Llama-3.3-70B-Instruct', baseUrl: 'https://api.sambanova.ai/v1', apiKey },
+      embedding: { provider: 'local', model: 'all-MiniLM-L6-v2', baseUrl: '', dimensions: 384 },
+      retrieval: { provider: 'sambanova', model: 'Meta-Llama-3.1-8B-Instruct', baseUrl: 'https://api.sambanova.ai/v1', apiKey },
+      vision: { provider: 'sambanova', model: 'Llama-3.2-90B-Vision-Instruct', baseUrl: 'https://api.sambanova.ai/v1', apiKey },
+      reranker: { provider: 'local', model: 'cross-encoder/ms-marco-MiniLM-L-6-v2', baseUrl: '' },
+    }),
   },
   openrouter: {
     label: 'OpenRouter (1 Key for Multi-Vendor Models)',
@@ -188,9 +319,12 @@ const SINGLE_PROVIDER_PRESETS: Record<
 export function SettingsPage() {
   const { data: serverConfig } = useConfig();
   const { data: routingData } = useModelRouting(true);
+  const { data: localModelsData, refetch: refetchLocalModels } = useLocalModels(true);
   const { data: govData } = useAdminGovernance(true);
   const updateConfig = useUpdateConfig();
   const updateRouting = useUpdateModelRouting();
+  const downloadLocalModel = useDownloadLocalModel();
+  const deleteLocalModel = useDeleteLocalModel();
   const updateGovernance = useUpdateAdminGovernance();
   const testTaskModel = useTestTaskModel();
   const rerankSandbox = useRerankSandbox();
@@ -226,6 +360,81 @@ export function SettingsPage() {
   const [quickProvider, setQuickProvider] = useState<string>('openai');
   const [quickApiKey, setQuickApiKey] = useState('');
   const [quickBaseUrl, setQuickBaseUrl] = useState('http://localhost:11434/v1');
+
+  // Local Model Manager (BYOM) state
+  const [customModelId, setCustomModelId] = useState('');
+  const [customModelTask, setCustomModelTask] = useState<'embedding' | 'reranker'>('embedding');
+  const [localLangFilter, setLocalLangFilter] = useState<'all' | 'multilingual' | 'english'>('all');
+
+  const localModels = localModelsData?.models || [];
+  const localModelMap = new Map<string, LocalModelRecord>(localModels.map((m) => [m.id, m]));
+  const totalDownloadedLocalMb = localModels.reduce((sum, m) => sum + (m.status === 'downloaded' ? m.diskSizeMb : 0), 0);
+  const downloadingCount = localModels.filter((m) => m.status === 'downloading').length;
+
+  const handleDownloadLocalModel = async (modelId: string, taskType: 'embedding' | 'reranker') => {
+    const clean = modelId.trim();
+    if (!clean) {
+      toast.error('Enter a HuggingFace model ID first');
+      return;
+    }
+    try {
+      await downloadLocalModel.mutateAsync({ modelId: clean, taskType });
+      toast.success(`Downloading ${clean}`, {
+        description: 'Downloading into backend/data/models/ in the background. Progress updates live.',
+      });
+    } catch (err) {
+      toast.error('Failed to start download', {
+        description: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  };
+
+  const handleDeleteLocalModel = async (m: LocalModelRecord) => {
+    const confirmed = window.confirm(
+      `Delete local model "${m.id}" (${m.diskSizeMb} MB)?\n\nThis removes the downloaded weights from disk and frees space. You can re-download it anytime.`
+    );
+    if (!confirmed) return;
+    try {
+      const res = await deleteLocalModel.mutateAsync(m.id);
+      if (res.deleted) {
+        toast.success(`Deleted ${m.id}`, {
+          description: `Freed ${res.freedMb} MB from disk.`,
+        });
+      } else {
+        toast.info(`${m.id} was not found on disk`);
+      }
+    } catch (err) {
+      toast.error('Failed to delete local model', {
+        description: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  };
+
+  const handleActivateLocalModel = async (m: LocalModelRecord) => {
+    const taskKey = m.taskType;
+    const current = taskDrafts[taskKey];
+    const nextTask: Partial<TaskModelConfig> = {
+      ...(current || {}),
+      provider: 'local',
+      model: m.id,
+      baseUrl: '',
+      ...(taskKey === 'embedding' && m.dimensions > 0 ? { dimensions: m.dimensions } : {}),
+    };
+    try {
+      await updateRouting.mutateAsync({ tasks: { [taskKey]: nextTask } });
+      await refetchLocalModels();
+      toast.success(`Activated ${m.id} for ${taskKey === 'embedding' ? 'Embeddings' : 'Re-arranger'}`, {
+        description:
+          taskKey === 'embedding'
+            ? 'Tip: If dimensions changed, run a Re-ingest from Command Center so all documents share the same vector space.'
+            : 'Re-arranger will now score search results using this local model.',
+      });
+    } catch (err) {
+      toast.error('Failed to activate model', {
+        description: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  };
 
   const handleApplySingleProvider = async () => {
     const preset = SINGLE_PROVIDER_PRESETS[quickProvider];
@@ -366,7 +575,7 @@ export function SettingsPage() {
         <div className="min-w-0">
           <h1 className="text-base font-semibold tracking-tight truncate">Settings & Multi-Model Router</h1>
           <p className="text-xs text-muted-foreground truncate">
-            Mix providers & models per task (OpenAI, Anthropic, Gemini, Ollama, Cohere, Jina, Local)
+            20+ providers: OpenAI, Anthropic, Gemini, Ollama, LM Studio, NVIDIA NIM, Groq, OpenRouter, DeepSeek, Mistral, Together, Fireworks, xAI, Voyage &amp; more
           </p>
         </div>
         <div className="flex items-center gap-1.5">
@@ -428,7 +637,14 @@ export function SettingsPage() {
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
                       <div className="space-y-1">
                         <Label className="text-xs">Choose Your Single Provider</Label>
-                        <Select value={quickProvider} onValueChange={setQuickProvider}>
+                        <Select
+                          value={quickProvider}
+                          onValueChange={(val) => {
+                            setQuickProvider(val);
+                            const preset = SINGLE_PROVIDER_PRESETS[val];
+                            if (preset?.defaultBaseUrl) setQuickBaseUrl(preset.defaultBaseUrl);
+                          }}
+                        >
                           <SelectTrigger className="h-9 text-xs">
                             <SelectValue />
                           </SelectTrigger>
@@ -455,11 +671,11 @@ export function SettingsPage() {
                         </div>
                       ) : (
                         <div className="space-y-1">
-                          <Label className="text-xs">Ollama Local Endpoint</Label>
+                          <Label className="text-xs">Local Server Endpoint</Label>
                           <Input
                             value={quickBaseUrl}
                             onChange={(e) => setQuickBaseUrl(e.target.value)}
-                            placeholder="http://localhost:11434/v1"
+                            placeholder={SINGLE_PROVIDER_PRESETS[quickProvider]?.defaultBaseUrl || 'http://localhost:11434/v1'}
                             className="h-9 font-mono text-xs"
                           />
                         </div>
@@ -490,7 +706,11 @@ export function SettingsPage() {
                 const draft = taskDrafts[key];
                 const providers = routingData?.catalog?.[key]?.providers || [];
                 const activeProvider = providers.find((p) => p.id === draft?.provider);
-                const needsKey = draft && !['local', 'ollama', 'none', 'llm'].includes(draft.provider);
+                const needsKey = draft && !['local', 'ollama', 'lmstudio', 'vllm', 'none', 'llm'].includes(draft.provider);
+                const localStatus =
+                  draft && draft.provider === 'local' && (key === 'embedding' || key === 'reranker')
+                    ? localModelMap.get(draft.model)
+                    : undefined;
 
                 if (!draft) return null;
 
@@ -508,10 +728,30 @@ export function SettingsPage() {
                           <CardDescription className="text-xs">{description}</CardDescription>
                           <p className="text-[11px] text-muted-foreground/90">{whenUsed}</p>
                         </div>
-                        <Badge variant={draft.apiKeyConfigured ? 'secondary' : 'outline'} className="text-[11px] gap-1 shrink-0">
-                          {draft.apiKeyConfigured && <CheckCircle2 className="h-3 w-3 text-emerald-500" />}
-                          {draft.provider}/{draft.model}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {draft.provider === 'local' && (key === 'embedding' || key === 'reranker') && (
+                            localStatus?.status === 'downloaded' ? (
+                              <Badge variant="outline" className="text-[11px] gap-1 border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Downloaded · {localStatus.diskSizeMb} MB
+                              </Badge>
+                            ) : localStatus?.status === 'downloading' ? (
+                              <Badge variant="outline" className="text-[11px] gap-1 border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                Downloading · {Math.round(localStatus.progress)}%
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[11px] gap-1 border-muted-foreground/30 text-muted-foreground">
+                                <Download className="h-3 w-3" />
+                                Not Downloaded
+                              </Badge>
+                            )
+                          )}
+                          <Badge variant={draft.apiKeyConfigured ? 'secondary' : 'outline'} className="text-[11px] gap-1">
+                            {draft.apiKeyConfigured && <CheckCircle2 className="h-3 w-3 text-emerald-500" />}
+                            {draft.provider}/{draft.model}
+                          </Badge>
+                        </div>
                       </div>
                     </CardHeader>
                     <CardContent className="space-y-3">
@@ -523,14 +763,24 @@ export function SettingsPage() {
                             value={draft.provider}
                             onValueChange={(prov) => {
                               const firstModel = providers.find((p) => p.id === prov)?.models?.[0] || draft.model;
+                              const defaultUrl = routingData?.defaultUrls?.[prov] || '';
                               setTaskDrafts((prev) => ({
                                 ...prev,
                                 [key]: {
                                   ...draft,
                                   provider: prov,
                                   model: firstModel,
-                                  baseUrl: prov === 'ollama' ? 'http://localhost:11434/v1' : '',
-                                  dimensions: key === 'embedding' ? (prov === 'local' ? 384 : 1536) : draft.dimensions,
+                                  baseUrl: ['ollama', 'lmstudio', 'vllm', 'custom'].includes(prov) ? defaultUrl : defaultUrl,
+                                  dimensions:
+                                    key === 'embedding'
+                                      ? prov === 'local'
+                                        ? 384
+                                        : ['ollama', 'gemini', 'fireworks'].includes(prov)
+                                          ? 768
+                                          : ['nvidia', 'mistral', 'voyage', 'jina', 'cohere', 'together'].includes(prov)
+                                            ? 1024
+                                            : 1536
+                                      : draft.dimensions,
                                 },
                               }));
                             }}
@@ -559,9 +809,19 @@ export function SettingsPage() {
                             {activeProvider && activeProvider.models.length > 0 && (
                               <Select
                                 value={activeProvider.models.includes(draft.model) ? draft.model : ''}
-                                onValueChange={(m) =>
-                                  setTaskDrafts((prev) => ({ ...prev, [key]: { ...draft, model: m } }))
-                                }
+                                onValueChange={(m) => {
+                                  const matchedLocal = key === 'embedding' && draft.provider === 'local' ? localModelMap.get(m) : undefined;
+                                  setTaskDrafts((prev) => ({
+                                    ...prev,
+                                    [key]: {
+                                      ...draft,
+                                      model: m,
+                                      ...(matchedLocal && matchedLocal.dimensions > 0
+                                        ? { dimensions: matchedLocal.dimensions }
+                                        : {}),
+                                    },
+                                  }));
+                                }}
                               >
                                 <SelectTrigger className="h-9 w-24 text-xs"><SelectValue placeholder="Presets" /></SelectTrigger>
                                 <SelectContent>
@@ -623,6 +883,21 @@ export function SettingsPage() {
                         )}
                       </div>
 
+                      {draft.provider === 'local' &&
+                        (key === 'embedding' || key === 'reranker') &&
+                        localStatus?.status === 'downloading' && (
+                          <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-medium text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                {localStatus.message || 'Downloading local model weights...'}
+                              </span>
+                              <span className="font-mono text-muted-foreground">{Math.round(localStatus.progress)}%</span>
+                            </div>
+                            <Progress value={localStatus.progress} className="h-1.5" />
+                          </div>
+                        )}
+
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <Button size="sm" className="h-8 text-xs" onClick={() => handleSaveTask(key)} disabled={updateRouting.isPending}>
                           <Save className="mr-1.5 h-3.5 w-3.5" />
@@ -638,11 +913,296 @@ export function SettingsPage() {
                           {testingTask === key ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Play className="mr-1.5 h-3.5 w-3.5" />}
                           Test Connection
                         </Button>
+                        {draft.provider === 'local' &&
+                          (key === 'embedding' || key === 'reranker') &&
+                          (!localStatus || localStatus.status === 'not_downloaded' || localStatus.status === 'error') && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-8 text-xs"
+                              onClick={() => handleDownloadLocalModel(draft.model, key)}
+                              disabled={downloadLocalModel.isPending}
+                            >
+                              <Download className="mr-1.5 h-3.5 w-3.5" />
+                              Download Model
+                            </Button>
+                          )}
                       </div>
                     </CardContent>
                   </Card>
                 );
               })}
+
+              {/* ── LOCAL MODEL MANAGER (DOWNLOAD / DELETE / BYOM) ────── */}
+              <Card className="border-border/80 shadow-sm">
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <CardTitle className="text-sm flex items-center gap-2">
+                        <HardDrive className="h-4 w-4 text-primary" />
+                        Local Model Manager (Embeddings &amp; Re-arrangers)
+                      </CardTitle>
+                      <CardDescription className="text-xs leading-relaxed">
+                        Manage offline local models stored inside <code className="font-mono text-[11px]">backend/data/models/</code>. Starter defaults (~90 MB) prioritize speed; upgrade to <strong>BGE / Snowflake / BGE-M3</strong> for top retrieval accuracy, delete models to reclaim disk space, or download any custom HuggingFace model.
+                      </CardDescription>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {downloadingCount > 0 && (
+                        <Badge variant="outline" className="text-[11px] gap-1 border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          {downloadingCount} downloading
+                        </Badge>
+                      )}
+                      <Badge variant="secondary" className="text-[11px] font-mono">
+                        {localModels.filter((m) => m.status === 'downloaded').length} ready · {totalDownloadedLocalMb.toFixed(1)} MB
+                      </Badge>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7"
+                        onClick={() => refetchLocalModels()}
+                        title="Refresh local model status"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-5">
+                  {/* Multilingual & Indic Stack Guidance + Language Filter */}
+                  <div className="rounded-xl border border-primary/25 bg-primary/[0.04] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-foreground">
+                        Multilingual &amp; Indic RAG Guide (Hindi, Gujarati, Bengali, Assamese, English &amp; 100+ Languages)
+                      </div>
+                      <div className="inline-flex items-center rounded-lg border bg-background p-0.5 text-[11px]">
+                        {(
+                          [
+                            ['all', 'All Models'],
+                            ['multilingual', '100+ Languages'],
+                            ['english', 'English Only'],
+                          ] as const
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setLocalLangFilter(id)}
+                            className={cn(
+                              'rounded-md px-2 py-1 font-medium transition-colors',
+                              localLangFilter === id
+                                ? 'bg-primary text-primary-foreground'
+                                : 'text-muted-foreground hover:text-foreground'
+                            )}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                      <strong>Important:</strong> <code className="font-mono">BAAI/bge-base-en-v1.5</code> &amp; <code className="font-mono">Snowflake/snowflake-arctic-embed-m-v1.5</code> are <strong>English-only</strong>. For Hindi (हिन्दी), Gujarati (ગુજરાતી), Bengali (বাংলা), Assamese (অসমীয়া) &amp; cross-lingual search across all world languages, use <strong><code className="font-mono">BAAI/bge-m3</code> + <code className="font-mono">BAAI/bge-reranker-v2-m3</code></strong> (Flagship) or <strong><code className="font-mono">intfloat/multilingual-e5-base</code> + <code className="font-mono">jinaai/jina-reranker-v2-base-multilingual</code></strong> (Faster/Lighter).
+                    </p>
+                  </div>
+
+                  {(['embedding', 'reranker'] as const).map((groupTask) => {
+                    const groupItems = localModels.filter((m) => {
+                      if (m.taskType !== groupTask) return false;
+                      if (localLangFilter === 'multilingual') return m.languages.includes('100+');
+                      if (localLangFilter === 'english') return !m.languages.includes('100+');
+                      return true;
+                    });
+                    return (
+                      <div key={groupTask} className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                            {groupTask === 'embedding' ? 'Local Embedding Models' : 'Local Re-arranger (Reranker) Models'}
+                          </h4>
+                          <span className="text-[11px] text-muted-foreground">
+                            {groupItems.filter((m) => m.status === 'downloaded').length} / {groupItems.length} downloaded
+                          </span>
+                        </div>
+                        <div className="divide-y rounded-xl border bg-card">
+                          {groupItems.map((m) => (
+                            <div key={`${m.taskType}-${m.id}`} className="p-3 space-y-2">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-xs font-semibold truncate">{m.id}</span>
+                                    <Badge
+                                      variant="outline"
+                                      className={cn(
+                                        'text-[10px] px-1.5 py-0',
+                                        m.tier.includes('Top') || m.tier.includes('Best')
+                                          ? 'border-primary/40 bg-primary/10 text-primary'
+                                          : m.tier === 'Recommended'
+                                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                            : 'text-muted-foreground'
+                                      )}
+                                    >
+                                      {m.tier}
+                                    </Badge>
+                                    {m.dimensions > 0 && (
+                                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-mono">
+                                        {m.dimensions}d
+                                      </Badge>
+                                    )}
+                                    <span className="text-[10px] text-muted-foreground">{m.languages}</span>
+                                  </div>
+                                  <p className="text-[11px] text-muted-foreground leading-relaxed">{m.description}</p>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  {/* Status indicator */}
+                                  {m.status === 'downloaded' && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[11px] gap-1 border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      Downloaded · {m.diskSizeMb} MB
+                                    </Badge>
+                                  )}
+                                  {m.status === 'downloading' && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[11px] gap-1 border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                    >
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      Downloading · {Math.round(m.progress)}%
+                                    </Badge>
+                                  )}
+                                  {m.status === 'not_downloaded' && (
+                                    <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                                      Not Downloaded · {m.approxSize}
+                                    </Badge>
+                                  )}
+                                  {m.status === 'error' && (
+                                    <Badge variant="destructive" className="text-[11px] gap-1">
+                                      <AlertTriangle className="h-3 w-3" />
+                                      Failed
+                                    </Badge>
+                                  )}
+
+                                  {/* Action buttons */}
+                                  {m.status === 'downloaded' && (
+                                    <>
+                                      {m.isActive ? (
+                                        <Badge className="text-[11px] px-2 py-0.5">Active</Badge>
+                                      ) : (
+                                        <Button
+                                          size="sm"
+                                          variant="secondary"
+                                          className="h-7 text-[11px] px-2.5"
+                                          onClick={() => handleActivateLocalModel(m)}
+                                          disabled={updateRouting.isPending}
+                                        >
+                                          Use Model
+                                        </Button>
+                                      )}
+                                      <Button
+                                        size="icon"
+                                        variant="ghost"
+                                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                        onClick={() => handleDeleteLocalModel(m)}
+                                        disabled={deleteLocalModel.isPending}
+                                        title={`Delete ${m.id} from disk`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </>
+                                  )}
+
+                                  {(m.status === 'not_downloaded' || m.status === 'error') && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 text-[11px] px-2.5"
+                                      onClick={() => handleDownloadLocalModel(m.id, m.taskType)}
+                                      disabled={downloadLocalModel.isPending}
+                                    >
+                                      <Download className="mr-1 h-3 w-3" />
+                                      {m.status === 'error' ? 'Retry' : 'Download'}
+                                    </Button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Live download progress bar */}
+                              {m.status === 'downloading' && (
+                                <div className="space-y-1 pt-0.5">
+                                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                                    <span>{m.message || 'Downloading weights...'}</span>
+                                    <span className="font-mono">{Math.round(m.progress)}%</span>
+                                  </div>
+                                  <Progress value={m.progress} className="h-1.5" />
+                                </div>
+                              )}
+
+                              {m.status === 'error' && m.error && (
+                                <p className="text-[11px] text-destructive font-mono">{m.error}</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Bring Your Own Model (BYOM) */}
+                  <div className="rounded-xl border border-dashed bg-muted/20 p-3.5 space-y-2.5">
+                    <div>
+                      <div className="text-xs font-semibold">Bring Your Own Model (Any HuggingFace Repo)</div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Download any SentenceTransformers embedding or Cross-Encoder reranker model directly into <code className="font-mono">backend/data/models/</code>.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                      <div className="sm:col-span-3 space-y-1">
+                        <Label className="text-[11px]">Model Role</Label>
+                        <Select
+                          value={customModelTask}
+                          onValueChange={(v) => setCustomModelTask(v as 'embedding' | 'reranker')}
+                        >
+                          <SelectTrigger className="h-8 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="embedding" className="text-xs">Embedding</SelectItem>
+                            <SelectItem value="reranker" className="text-xs">Re-arranger (Reranker)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="sm:col-span-6 space-y-1">
+                        <Label className="text-[11px]">HuggingFace Model ID</Label>
+                        <Input
+                          value={customModelId}
+                          onChange={(e) => setCustomModelId(e.target.value)}
+                          placeholder={
+                            customModelTask === 'embedding'
+                              ? 'e.g. intfloat/e5-large-v2 or nomic-ai/nomic-embed-text-v1.5'
+                              : 'e.g. jinaai/jina-reranker-v2-base-multilingual'
+                          }
+                          className="h-8 font-mono text-xs"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <Button
+                          size="sm"
+                          className="h-8 w-full text-xs"
+                          onClick={async () => {
+                            await handleDownloadLocalModel(customModelId, customModelTask);
+                            setCustomModelId('');
+                          }}
+                          disabled={downloadLocalModel.isPending || !customModelId.trim()}
+                        >
+                          <Plus className="mr-1 h-3.5 w-3.5" />
+                          Download BYOM
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
             </TabsContent>
 
             {/* ── TAB 2: SMART RETRIEVAL & INTELLIGENT RERANKING ─────── */}

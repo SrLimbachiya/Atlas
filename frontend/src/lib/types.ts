@@ -151,6 +151,30 @@ export interface ModelRoutingResponse {
   tasks: Record<string, TaskModelConfig>;
   smartRetrieval: SmartRetrievalConfig;
   catalog: Record<string, { providers: Array<{ id: string; label: string; models: string[] }> }>;
+  defaultUrls?: Record<string, string>;
+}
+
+export interface LocalModelRecord {
+  id: string;
+  hfRepo: string;
+  taskType: 'embedding' | 'reranker';
+  tier: string;
+  approxSize: string;
+  dimensions: number;
+  languages: string;
+  description: string;
+  status: 'not_downloaded' | 'downloading' | 'downloaded' | 'error';
+  progress: number;
+  message: string;
+  error?: string | null;
+  diskSizeMb: number;
+  location: string;
+  isActive: boolean;
+}
+
+export interface LocalModelsResponse {
+  modelsDir: string;
+  models: LocalModelRecord[];
 }
 
 export interface AvailableChatModelsResponse {

@@ -23,7 +23,7 @@ import documents_meta
 import governance
 import telemetry
 from config import persist_env_updates, settings
-from rag import model_router
+from rag import local_models, model_router
 from rag.embeddings import clear_embedding_cache, get_cache_stats
 from rag.generation import GenerationProvider, test_openai_connection
 from rag.ingestion import ingest_files
@@ -104,6 +104,15 @@ class ModelRoutingUpdateRequest(APIModel):
 
 class ModelTestRequest(APIModel):
     task_type: str
+
+
+class LocalModelDownloadRequest(APIModel):
+    model_id: str
+    task_type: str = "embedding"
+
+
+class LocalModelDeleteRequest(APIModel):
+    model_id: str
 
 
 class ReingestJobRequest(APIModel):
@@ -905,6 +914,69 @@ async def admin_test_model(
     return await model_router.test_task_connection(req.task_type)
 
 
+# ─── Local Model Manager (Download / Delete / Live Status) ───────────────
+@app.get("/api/admin/local-models")
+async def admin_list_local_models(user: Dict[str, Any] = Depends(auth.get_current_user)):
+    auth.assert_system_permission(user, "manage_settings")
+    emb = model_router.get_task_config_raw("embedding")
+    rr = model_router.get_task_config_raw("reranker")
+    return {
+        "modelsDir": str(local_models.models_root_dir()),
+        "models": local_models.list_local_models(
+            active_embedding_provider=emb["provider"],
+            active_embedding_model=emb["model"],
+            active_reranker_provider=rr["provider"],
+            active_reranker_model=rr["model"],
+        ),
+    }
+
+
+@app.post("/api/admin/local-models/download")
+async def admin_download_local_model(
+    req: LocalModelDownloadRequest,
+    user: Dict[str, Any] = Depends(auth.get_current_user),
+):
+    auth.assert_system_permission(user, "manage_settings")
+    try:
+        state = local_models.start_model_download(
+            req.model_id,
+            task_type=req.task_type,
+            username=user["username"],
+        )
+        governance.record_audit_event(
+            user_id=user["id"],
+            username=user["username"],
+            roles=user.get("roles"),
+            action="local_model_download",
+            status="allowed",
+            details=f"Started download of {req.task_type} model {req.model_id}",
+        )
+        return state
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/admin/local-models")
+async def admin_delete_local_model(
+    req: LocalModelDeleteRequest,
+    user: Dict[str, Any] = Depends(auth.get_current_user),
+):
+    auth.assert_system_permission(user, "manage_settings")
+    try:
+        res = local_models.delete_local_model(req.model_id)
+        governance.record_audit_event(
+            user_id=user["id"],
+            username=user["username"],
+            roles=user.get("roles"),
+            action="local_model_delete",
+            status="allowed",
+            details=f"Deleted local model {req.model_id} (freed {res['freedMb']} MB)",
+        )
+        return res
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/admin/rerank/test")
 async def admin_rerank_sandbox(
     req: RerankTestRequest,
@@ -927,6 +999,7 @@ async def admin_rerank_sandbox(
         await asyncio.to_thread(
             model_router.embed_texts_task_sync,
             [search_query],
+            input_type="query",
             user_id=user["id"],
             username=user["username"],
             space_id=req.space_id,
@@ -1383,9 +1456,9 @@ def check_health() -> dict:
 
     emb_cfg = model_router.get_task_config_raw("embedding")
     chat_cfg = model_router.get_task_config_raw("chat")
-    components["embeddings"] = "healthy" if (emb_cfg["provider"] in ("local", "ollama") or emb_cfg["apiKey"]) else "not_configured"
+    components["embeddings"] = "healthy" if (emb_cfg["provider"] in model_router.LOCAL_NO_KEY_PROVIDERS or emb_cfg["apiKey"]) else "not_configured"
     components["reranker"] = "healthy"
-    components["chat_model"] = "configured" if (chat_cfg["provider"] == "ollama" or chat_cfg["apiKey"]) else "not_configured"
+    components["chat_model"] = "configured" if (chat_cfg["provider"] in model_router.LOCAL_NO_KEY_PROVIDERS or chat_cfg["apiKey"]) else "not_configured"
 
     overall = "healthy" if all(v in ("healthy", "configured") for v in components.values()) else "degraded"
     return {"overall": overall, "components": components}
@@ -1518,11 +1591,11 @@ async def update_config(config: ConfigUpdate, user: Dict[str, Any] = Depends(aut
 def _build_rag_messages(query: str, results: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     gen = GenerationProvider()
     gov = governance.get_governance_settings()
-    sys_prompt = gov.get("systemPrompt") or gen.build_system_prompt()
+    sys_prompt = governance.build_effective_system_prompt(gov.get("systemPrompt") or gen.build_system_prompt())
     chat_provider = model_router.get_task_config_raw("chat").get("provider", "openai")
 
     user_prompt = gen.build_user_prompt(query, results)
-    if gov.get("enablePiiRedaction") and chat_provider != "ollama":
+    if gov.get("enablePiiRedaction") and chat_provider not in model_router.LOCAL_NO_KEY_PROVIDERS:
         user_prompt, _ = governance.redact_pii_text(user_prompt)
 
     return [
@@ -1586,6 +1659,7 @@ async def _retrieve_and_rerank_vector(
         await asyncio.to_thread(
             model_router.embed_texts_task_sync,
             [search_query],
+            input_type="query",
             user_id=user["id"],
             username=user["username"],
             space_id=space_id,
@@ -2775,7 +2849,7 @@ async def query_rag(request: ChatRequest, user: Dict[str, Any] = Depends(auth.ge
             metadata={"model": active_model, "tokens": 0, "latencyMs": 0, "mode": request.mode},
         )
     allowed_doc_ids = _resolve_doc_scope_ids(allowed_spaces, request.document_ids, request.tags)
-    effective_sys_prompt = request.system_prompt or governance.get_governance_settings().get("systemPrompt")
+    effective_sys_prompt = governance.build_effective_system_prompt(request.system_prompt)
     res = await _execute_atlas_query_across_spaces(
         query=request.query,
         space_ids=allowed_spaces,
@@ -2851,7 +2925,7 @@ async def query_rag_stream(request: ChatRequest, user: Dict[str, Any] = Depends(
                 return
 
             allowed_doc_ids = _resolve_doc_scope_ids(allowed_spaces, request.document_ids, request.tags)
-            effective_sys_prompt = request.system_prompt or governance.get_governance_settings().get("systemPrompt")
+            effective_sys_prompt = governance.build_effective_system_prompt(request.system_prompt)
             res = await _execute_atlas_query_across_spaces(
                 query=request.query,
                 space_ids=allowed_spaces,

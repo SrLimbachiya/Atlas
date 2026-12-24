@@ -23,6 +23,7 @@ import type {
   GovernanceSettings,
   HealthResponse,
   IngestResponse,
+  LocalModelsResponse,
   Message,
   ModelRoutingResponse,
   ProcessJobRecord,
@@ -167,6 +168,7 @@ export const queryKeys = {
   adminSessions: ['admin', 'sessions'] as const,
   adminJobs: ['admin', 'jobs'] as const,
   adminModels: ['admin', 'models'] as const,
+  adminLocalModels: ['admin', 'localModels'] as const,
   adminGovernance: ['admin', 'governance'] as const,
   adminAuditLogs: ['admin', 'auditLogs'] as const,
   adminFeedback: ['admin', 'feedback'] as const,
@@ -494,6 +496,49 @@ export function useRerankSandbox() {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
+  });
+}
+
+export function useLocalModels(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.adminLocalModels,
+    queryFn: () => fetchJson<LocalModelsResponse>(`${API_BASE}/admin/local-models`),
+    enabled,
+    refetchInterval: (query) => {
+      const models = query.state.data?.models;
+      return models?.some((m) => m.status === 'downloading') ? 2000 : false;
+    },
+    staleTime: 5000,
+  });
+}
+
+export function useDownloadLocalModel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { modelId: string; taskType: 'embedding' | 'reranker' }) =>
+      fetchJson<{ modelId: string; status: string; progress: number; message: string }>(
+        `${API_BASE}/admin/local-models/download`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.adminLocalModels });
+      qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
+    },
+  });
+}
+
+export function useDeleteLocalModel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (modelId: string) =>
+      fetchJson<{ modelId: string; deleted: boolean; freedMb: number }>(
+        `${API_BASE}/admin/local-models`,
+        { method: 'DELETE', body: JSON.stringify({ modelId }) }
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.adminLocalModels });
+      qc.invalidateQueries({ queryKey: queryKeys.adminOverview });
+    },
   });
 }
 

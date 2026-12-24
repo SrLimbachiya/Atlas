@@ -36,15 +36,27 @@ MODEL_PRICING_PER_1M: Dict[str, Tuple[float, float]] = {
     "gemini-2.5-flash": (0.15, 0.60),
     "gemini-2.5-pro": (1.25, 10.00),
     "text-embedding-004": (0.01, 0.0),
+    "deepseek-chat": (0.27, 1.10),
+    "deepseek-reasoner": (0.55, 2.19),
+    "llama-3.3-70b": (0.59, 0.79),
+    "llama-3.1-8b": (0.05, 0.08),
+    "mistral-large": (2.00, 6.00),
+    "mistral-small": (0.20, 0.60),
+    "grok-3-mini": (0.30, 0.50),
+    "grok-3": (3.00, 15.00),
+    "sonar-pro": (3.00, 15.00),
+    "sonar": (1.00, 1.00),
+    "voyage-3": (0.06, 0.0),
     "rerank-v3.5": (0.20, 0.0),
+    "rerank-2": (0.05, 0.0),
     "jina-reranker": (0.05, 0.0),
 }
 
 
 def estimate_cost_usd(provider: str, model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Estimate USD spend from provider/model token usage ($0.00 for local/ollama)."""
+    """Estimate USD spend from provider/model token usage ($0.00 for local servers)."""
     prov = (provider or "").lower()
-    if prov in ("local", "ollama", "none"):
+    if prov in ("local", "ollama", "lmstudio", "vllm", "none"):
         return 0.0
     m = (model or "").lower()
     in_rate, out_rate = 0.0, 0.0
