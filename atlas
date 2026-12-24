@@ -1,0 +1,2115 @@
+#!/usr/bin/env python3
+"""
+ATLAS - Advanced RAG System
+===========================
+Unified, self-bootstrapping launcher for ATLAS backend and frontend services.
+
+Usage:
+    atlas              - Interactive CLI menu (auto-checks environment)
+    atlas setup        - Install/repair Python venv, Node modules, and .env
+    atlas doctor       - Diagnose environment and prerequisites
+    atlas start        - Prepare environment (if needed) and start all services
+    atlas stop         - Stop all services
+    atlas restart      - Restart all services
+    atlas status       - Show service status
+    atlas logs         - Show service logs
+    atlas health       - Run health checks
+    atlas clean        - Clean build artifacts
+    atlas build        - Build frontend for production
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import psutil  # Optional: used for detailed CPU/memory metrics in `atlas status`
+except Exception:
+    psutil = None
+
+
+# ─── Banner ──────────────────────────────────────────────────────────────
+BANNER = r"""
+    ╔══════════════════════════════════════════════════════════╗
+    ║          █████╗ ████████╗██╗      █████╗ ███████╗        ║
+    ║         ██╔══██╗╚══██╔══╝██║     ██╔══██╗██╔════╝        ║
+    ║         ███████║   ██║   ██║     ███████║███████╗        ║
+    ║         ██╔══██║   ██║   ██║     ██╔══██║╚════██║        ║
+    ║         ██║  ██║   ██║   ███████╗██║  ██║███████║        ║
+    ║         ╚═╝  ╚═╝   ╚═╝   ╚══════╝╚═╝  ╚═╝╚══════╝        ║
+    ║              Local AI Knowledge Base                     ║
+    ║                  By Sr Limbachiya                        ║
+    ╚══════════════════════════════════════════════════════════╝
+"""
+
+
+# ─── Colors ──────────────────────────────────────────────────────────────
+class Colors:
+    RESET = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+
+    # Foreground
+    RED = "\033[31m"
+    GREEN = "\033[32m"
+    YELLOW = "\033[33m"
+    BLUE = "\033[34m"
+    MAGENTA = "\033[35m"
+    CYAN = "\033[36m"
+    WHITE = "\033[37m"
+    GRAY = "\033[90m"
+
+    # Background
+    BG_RED = "\033[41m"
+    BG_GREEN = "\033[42m"
+    BG_YELLOW = "\033[43m"
+    BG_BLUE = "\033[44m"
+
+    # Status
+    OK = GREEN + "●" + RESET
+    WARN = YELLOW + "●" + RESET
+    ERROR = RED + "●" + RESET
+    INFO = BLUE + "●" + RESET
+    LOADING = CYAN + "◐" + RESET
+
+
+# ─── Configuration ──────────────────────────────────────────────────────
+@dataclass
+class ServiceConfig:
+    name: str
+    command: List[str]
+    cwd: Path
+    port: int
+    health_endpoint: str
+    env: Dict[str, str] = field(default_factory=dict)
+    startup_timeout: int = 30
+    log_file: Optional[Path] = None
+
+
+@dataclass
+class ServiceStatus:
+    name: str
+    pid: Optional[int] = None
+    port: Optional[int] = None
+    running: bool = False
+    healthy: bool = False
+    uptime: Optional[float] = None
+    cpu_percent: float = 0.0
+    memory_mb: float = 0.0
+    log_tail: List[str] = field(default_factory=list)
+    error: Optional[str] = None
+
+
+# Enable ANSI colors on Windows terminals (cmd.exe / PowerShell)
+IS_WINDOWS = os.name == "nt"
+IS_MACOS = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+if IS_WINDOWS:
+    os.system("")
+
+
+def venv_bin_dir(venv_dir: Path) -> Path:
+    return venv_dir / ("Scripts" if IS_WINDOWS else "bin")
+
+
+def venv_python_path(venv_dir: Path) -> Path:
+    return venv_bin_dir(venv_dir) / ("python.exe" if IS_WINDOWS else "python")
+
+
+def resolve_npm() -> str:
+    found = shutil.which("npm")
+    if found:
+        return found
+    if IS_WINDOWS:
+        for candidate in (
+            r"C:\Program Files\nodejs\npm.cmd",
+            r"C:\Program Files (x86)\nodejs\npm.cmd",
+        ):
+            if os.path.isfile(candidate):
+                return candidate
+        return "npm.cmd"
+    for candidate in ("/opt/homebrew/bin/npm", "/usr/local/bin/npm"):
+        if os.path.isfile(candidate):
+            return candidate
+    return "npm"
+
+
+# ─── Paths ───────────────────────────────────────────────────────────────
+ROOT_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = ROOT_DIR / "backend"
+FRONTEND_DIR = ROOT_DIR / "frontend"
+VENV_DIR = ROOT_DIR / ".venv"
+BACKEND_VENV = BACKEND_DIR / ".venv"
+LOGS_DIR = ROOT_DIR / "logs"
+PID_DIR = ROOT_DIR / ".pids"
+
+PYTHON = str(venv_python_path(VENV_DIR))
+NPM = resolve_npm()
+
+# Ensure directories exist
+LOGS_DIR.mkdir(exist_ok=True)
+PID_DIR.mkdir(exist_ok=True)
+
+
+# ─── Service Definitions ────────────────────────────────────────────────
+SERVICES = {
+    "backend": ServiceConfig(
+        name="backend",
+        command=[PYTHON, "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"],
+        cwd=BACKEND_DIR,
+        port=8000,
+        health_endpoint="/health",
+        env={"PYTHONPATH": str(BACKEND_DIR)},
+        startup_timeout=30,
+        log_file=LOGS_DIR / "backend.log",
+    ),
+    "frontend": ServiceConfig(
+        name="frontend",
+        command=[NPM, "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"],
+        cwd=FRONTEND_DIR,
+        port=5173,
+        health_endpoint="/",
+        startup_timeout=45,
+        log_file=LOGS_DIR / "frontend.log",
+    ),
+}
+
+
+# ─── Utilities ───────────────────────────────────────────────────────────
+def print_banner():
+    print(BANNER)
+
+
+def colorize(text: str, color: str) -> str:
+    return f"{color}{text}{Colors.RESET}"
+
+
+def format_bytes(bytes_val: int) -> str:
+    for unit in ['B', 'KB', 'MB', 'GB']:
+        if bytes_val < 1024:
+            return f"{bytes_val:.1f}{unit}"
+        bytes_val /= 1024
+    return f"{bytes_val:.1f}TB"
+
+
+def format_uptime(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.0f}s"
+    elif seconds < 3600:
+        return f"{seconds/60:.1f}m"
+    elif seconds < 86400:
+        return f"{seconds/3600:.1f}h"
+    else:
+        return f"{seconds/86400:.1f}d"
+
+
+def get_pid_file(service_name: str) -> Path:
+    return PID_DIR / f"{service_name}.pid"
+
+
+def read_pid(service_name: str) -> Optional[int]:
+    pid_file = get_pid_file(service_name)
+    if pid_file.exists():
+        try:
+            return int(pid_file.read_text().strip())
+        except (ValueError, OSError):
+            return None
+    return None
+
+
+def write_pid(service_name: str, pid: int):
+    get_pid_file(service_name).write_text(str(pid))
+
+
+def remove_pid(service_name: str):
+    pid_file = get_pid_file(service_name)
+    if pid_file.exists():
+        pid_file.unlink()
+
+
+def is_port_open(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except (ConnectionRefusedError, socket.timeout, OSError):
+        return False
+
+
+def http_get(url: str, timeout: float = 3.0) -> Tuple[Optional[int], str]:
+    """Perform a simple HTTP GET using only Python stdlib."""
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            return resp.status, body
+    except urllib.error.HTTPError as e:
+        return e.code, str(e)
+    except Exception as e:
+        return None, str(e)
+
+
+def check_health(port: int, endpoint: str) -> Tuple[bool, Optional[dict]]:
+    status, body = http_get(f"http://127.0.0.1:{port}{endpoint}", timeout=3.0)
+    if status == 200:
+        try:
+            return True, json.loads(body)
+        except Exception:
+            return True, None
+    return False, None
+
+
+def is_pid_alive(pid: int) -> bool:
+    """Cross-platform check whether a process with the given PID is alive."""
+    if psutil is not None:
+        try:
+            return psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        except Exception:
+            return False
+
+    if IS_WINDOWS:
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            )
+            return f'"{pid}"' in out
+        except Exception:
+            return False
+
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def get_process_info(pid: int) -> Optional[ServiceStatus]:
+    if psutil is not None:
+        try:
+            proc = psutil.Process(pid)
+            with proc.oneshot():
+                cpu = proc.cpu_percent(interval=0.1)
+                mem = proc.memory_info().rss / (1024 * 1024)
+                create_time = proc.create_time()
+                uptime = time.time() - create_time
+                return ServiceStatus(
+                    name="",
+                    pid=pid,
+                    running=True,
+                    cpu_percent=cpu,
+                    memory_mb=mem,
+                    uptime=uptime,
+                )
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return None
+
+    # Stdlib fallback when psutil is not available in the launcher interpreter
+    if not is_pid_alive(pid):
+        return None
+
+    cpu = 0.0
+    mem = 0.0
+    if not IS_WINDOWS:
+        try:
+            out = subprocess.check_output(
+                ["ps", "-p", str(pid), "-o", "%cpu=,rss="],
+                stderr=subprocess.DEVNULL,
+                text=True,
+            ).strip()
+            if out:
+                parts = out.split()
+                if len(parts) >= 2:
+                    cpu = float(parts[0])
+                    mem = float(parts[1]) / 1024.0
+        except Exception:
+            pass
+
+    return ServiceStatus(
+        name="",
+        pid=pid,
+        running=True,
+        cpu_percent=cpu,
+        memory_mb=mem,
+        uptime=None,
+    )
+
+
+def follow_log(log_file: Path, lines: int = 50) -> None:
+    """Cross-platform live log follower (works on Windows, Linux, and macOS)."""
+    for line in tail_log(log_file, lines):
+        print(f"  {Colors.GRAY}{line}{Colors.RESET}")
+    if not log_file.exists():
+        print(f"  {Colors.DIM}(waiting for {log_file} to be created... Ctrl+C to stop){Colors.RESET}")
+    try:
+        pos = log_file.stat().st_size if log_file.exists() else 0
+        while True:
+            if log_file.exists():
+                size = log_file.stat().st_size
+                if size < pos:
+                    pos = 0
+                if size > pos:
+                    with open(log_file, "r", encoding="utf-8", errors="replace") as f:
+                        f.seek(pos)
+                        chunk = f.read()
+                        pos = f.tell()
+                    for line in chunk.splitlines():
+                        print(f"  {Colors.GRAY}{line}{Colors.RESET}", flush=True)
+            time.sleep(0.3)
+    except KeyboardInterrupt:
+        pass
+
+
+def tail_log(log_file: Path, lines: int = 10) -> List[str]:
+    if not log_file.exists():
+        return []
+    try:
+        with open(log_file, 'r') as f:
+            all_lines = f.readlines()
+            return [line.rstrip() for line in all_lines[-lines:]]
+    except Exception:
+        return []
+
+
+# ─── Environment Bootstrap & Self-Healing ────────────────────────────────
+CORE_BACKEND_IMPORTS = [
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+    "pydantic_settings",
+    "chromadb",
+    "openai",
+    "diskcache",
+    "pypdf",
+    "dotenv",
+    "raganything",
+]
+
+
+def _sha256_file(path: Path) -> str:
+    if not path.exists():
+        return ""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class EnvironmentManager:
+    """Detects, validates, and automatically repairs/installs ATLAS prerequisites."""
+
+    def __init__(self):
+        self.stamp_file = VENV_DIR / ".atlas_env_stamp.json"
+        self.req_file = BACKEND_DIR / "requirements.txt"
+        self.raganything_dir = BACKEND_DIR / "rag" / "raganything"
+        self.env_file = BACKEND_DIR / ".env"
+        self.env_example = BACKEND_DIR / ".env.example"
+        self.node_modules = FRONTEND_DIR / "node_modules"
+        self.package_lock = FRONTEND_DIR / "package-lock.json"
+        self.package_json = FRONTEND_DIR / "package.json"
+
+    def _load_stamp(self) -> Dict[str, Any]:
+        if not self.stamp_file.exists():
+            return {}
+        try:
+            return json.loads(self.stamp_file.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_stamp(self, data: Dict[str, Any]) -> None:
+        try:
+            VENV_DIR.mkdir(parents=True, exist_ok=True)
+            self.stamp_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _current_fingerprints(self) -> Dict[str, str]:
+        return {
+            "root_dir": str(ROOT_DIR),
+            "requirements_sha": _sha256_file(self.req_file),
+            "raganything_sha": _sha256_file(self.raganything_dir / "pyproject.toml"),
+            "package_lock_sha": _sha256_file(self.package_lock) or _sha256_file(self.package_json),
+        }
+
+    # ── Tool discovery ───────────────────────────────────────────────────
+    def find_uv(self) -> Optional[str]:
+        uv_name = "uv.exe" if IS_WINDOWS else "uv"
+        candidates = [
+            shutil.which("uv"),
+            str(Path.home() / ".local" / "bin" / uv_name),
+            str(Path.home() / ".cargo" / "bin" / uv_name),
+        ]
+        if not IS_WINDOWS:
+            candidates.extend(["/opt/homebrew/bin/uv", "/usr/local/bin/uv"])
+        for c in candidates:
+            if c and os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+        return None
+
+    def _python_version(self, exe: str) -> Optional[Tuple[int, int, int]]:
+        try:
+            out = subprocess.check_output(
+                [exe, "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}')"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            ).strip()
+            parts = tuple(int(p) for p in out.split(".")[:3])
+            return parts  # type: ignore[return-value]
+        except Exception:
+            return None
+
+    def find_python_310_plus(self) -> Tuple[Optional[str], Optional[Tuple[int, int, int]]]:
+        """Find a Python >= 3.10 interpreter across macOS, Linux, and Windows."""
+        candidates: List[str] = []
+
+        if IS_WINDOWS:
+            # Try Windows py launcher for specific versions first
+            py_launcher = shutil.which("py")
+            if py_launcher:
+                for ver_flag in ("-3.12", "-3.11", "-3.10"):
+                    try:
+                        out = subprocess.check_output(
+                            [py_launcher, ver_flag, "-c", "import sys; print(sys.executable)"],
+                            stderr=subprocess.DEVNULL,
+                            text=True,
+                            timeout=5,
+                        ).strip()
+                        if out and os.path.isfile(out):
+                            candidates.append(out)
+                    except Exception:
+                        pass
+            for name in ("python", "python3"):
+                found = shutil.which(name)
+                if found:
+                    candidates.append(found)
+            local_app = os.environ.get("LOCALAPPDATA")
+            if local_app:
+                for ver_dir in ("Python312", "Python311", "Python310"):
+                    p = os.path.join(local_app, "Programs", "Python", ver_dir, "python.exe")
+                    if os.path.isfile(p):
+                        candidates.append(p)
+        else:
+            names = ["python3.12", "python3.11", "python3.10", "python3"]
+            search_dirs = [
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/usr/bin",
+                str(Path.home() / ".pyenv" / "shims"),
+                str(Path.home() / ".local" / "bin"),
+            ]
+            for name in names:
+                found = shutil.which(name)
+                if found:
+                    candidates.append(found)
+                for d in search_dirs:
+                    p = os.path.join(d, name)
+                    if os.path.isfile(p) and os.access(p, os.X_OK):
+                        candidates.append(p)
+
+        if sys.executable and not str(Path(sys.executable)).startswith(str(VENV_DIR)):
+            candidates.append(sys.executable)
+
+        seen = set()
+        for exe in candidates:
+            real = os.path.realpath(exe)
+            if real in seen:
+                continue
+            seen.add(real)
+            ver = self._python_version(exe)
+            if ver and ver >= (3, 10):
+                return exe, ver
+        return None, None
+
+    def find_node_and_npm(self) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+        """Return (node_path, npm_path, node_major_version)."""
+        node = shutil.which("node")
+        if not node:
+            for p in (
+                (r"C:\Program Files\nodejs\node.exe", r"C:\Program Files (x86)\nodejs\node.exe")
+                if IS_WINDOWS
+                else ("/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node")
+            ):
+                if os.path.isfile(p):
+                    node = p
+                    break
+        npm = resolve_npm()
+        if not shutil.which(npm) and not os.path.isfile(npm):
+            npm = None  # type: ignore[assignment]
+        major: Optional[int] = None
+        if node:
+            try:
+                out = subprocess.check_output([node, "-v"], stderr=subprocess.DEVNULL, text=True, timeout=5).strip()
+                major = int(out.lstrip("v").split(".")[0])
+            except Exception:
+                major = None
+        return node, npm, major
+
+    # ── macOS quarantine self-healing ────────────────────────────────────
+    def has_macos_quarantine(self, target: Path) -> bool:
+        if sys.platform != "darwin" or not target.exists():
+            return False
+        try:
+            out = subprocess.check_output(
+                ["xattr", "-p", "com.apple.quarantine", str(target)],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+            return bool(out.strip())
+        except Exception:
+            return False
+
+    def clear_macos_quarantine_if_needed(self) -> bool:
+        """Clear com.apple.quarantine on macOS if transferred via browser/AirDrop/Screen Sharing."""
+        if sys.platform != "darwin":
+            return False
+
+        probe_targets = [
+            ROOT_DIR,
+            VENV_DIR,
+            self.node_modules,
+        ]
+        # Also probe psutil .so if present
+        psutil_sos = list(VENV_DIR.glob("lib/python*/site-packages/psutil/_psutil_osx*.so")) if VENV_DIR.exists() else []
+        probe_targets.extend(psutil_sos[:1])
+
+        needs_clear = any(self.has_macos_quarantine(p) for p in probe_targets)
+        if not needs_clear:
+            return False
+
+        print(f"  {Colors.INFO} Detected macOS quarantine flags (transferred folder). Clearing...")
+        try:
+            subprocess.run(
+                ["xattr", "-dr", "com.apple.quarantine", str(ROOT_DIR)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=60,
+            )
+            print(f"  {Colors.OK} macOS quarantine flags cleared")
+            return True
+        except Exception as e:
+            print(f"  {Colors.WARN} Could not clear quarantine automatically: {e}")
+            return False
+
+    # ── Python venv validation & setup ───────────────────────────────────
+    def _is_venv_relocated(self) -> Optional[str]:
+        """Return a reason string if .venv appears copied from another OS/path, else None."""
+        cfg = VENV_DIR / "pyvenv.cfg"
+        if cfg.exists():
+            try:
+                for line in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.lower().startswith("home ="):
+                        home_dir = line.split("=", 1)[1].strip()
+                        if home_dir and not Path(home_dir).exists():
+                            return f".venv base Python home missing ({home_dir})"
+            except Exception:
+                pass
+
+        if not IS_WINDOWS:
+            for script_name in ("pip", "uvicorn"):
+                script = venv_bin_dir(VENV_DIR) / script_name
+                if script.exists():
+                    try:
+                        first_line = script.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+                        if first_line.startswith("#!") and str(VENV_DIR) not in first_line and "/usr/bin/env" not in first_line:
+                            return f".venv was copied from another path ({first_line[2:].strip()})"
+                    except Exception:
+                        pass
+        return None
+
+    def check_venv_health(self) -> Tuple[bool, str]:
+        """Return (is_healthy, reason)."""
+        venv_py = venv_python_path(VENV_DIR)
+        if not VENV_DIR.exists() or not venv_py.exists():
+            return False, "Virtual environment (.venv) not found"
+
+        # Check broken symlink / runnable interpreter
+        ver = self._python_version(str(venv_py))
+        if ver is None:
+            return False, ".venv Python interpreter is broken or unreadable"
+        if ver < (3, 10):
+            return False, f".venv Python is {ver[0]}.{ver[1]} (requires >= 3.10)"
+
+        # Detect foreign-machine relocated venv
+        relocated = self._is_venv_relocated()
+        if relocated:
+            return False, relocated
+
+        # Fast import probe for core backend dependencies
+        probe_code = (
+            "import importlib.util, sys; "
+            f"mods = {CORE_BACKEND_IMPORTS!r}; "
+            "missing = [m for m in mods if importlib.util.find_spec(m) is None]; "
+            "print(','.join(missing)); "
+            "sys.exit(1 if missing else 0)"
+        )
+        try:
+            res = subprocess.run(
+                [str(venv_py), "-c", probe_code],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if res.returncode != 0:
+                missing = res.stdout.strip() or res.stderr.strip().splitlines()[-1] if (res.stdout.strip() or res.stderr.strip()) else "unknown"
+                return False, f"Missing Python packages: {missing}"
+        except Exception as e:
+            return False, f"Failed to probe .venv: {e}"
+
+        # Check if requirements changed since last successful setup stamp
+        stamp = self._load_stamp()
+        current = self._current_fingerprints()
+        if stamp and (
+            stamp.get("requirements_sha") != current["requirements_sha"]
+            or stamp.get("raganything_sha") != current["raganything_sha"]
+        ):
+            return False, "Python requirements changed since last setup"
+
+        return True, f"Python {ver[0]}.{ver[1]}.{ver[2]} (.venv ready)"
+
+    def _prepare_sanitized_requirements(self) -> Path:
+        """
+        Create a platform-safe temporary requirements file.
+        Strips inline Linux-only --index-url flags on macOS/ARM so pip/uv won't fail.
+        """
+        is_macos = sys.platform == "darwin"
+        lines_out: List[str] = []
+        if self.req_file.exists():
+            for raw in self.req_file.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                # Strip inline --index-url (pip treats it globally or rejects it on macOS)
+                if " --index-url " in line:
+                    pkg_part = line.split(" --index-url ")[0].strip()
+                    # paddlepaddle Linux CPU wheel URL breaks macOS installs; use default PyPI
+                    if is_macos and pkg_part.lower().startswith("paddlepaddle"):
+                        lines_out.append(pkg_part)
+                    elif is_macos and pkg_part.lower().startswith("torch"):
+                        lines_out.append(pkg_part)
+                    else:
+                        lines_out.append(pkg_part)
+                else:
+                    lines_out.append(line)
+
+        # Ensure launcher helper psutil is always present
+        if not any(l.lower().startswith("psutil") for l in lines_out):
+            lines_out.append("psutil")
+
+        tmp = Path(tempfile.gettempdir()) / f"atlas_requirements_{os.getpid()}.txt"
+        tmp.write_text("\n".join(lines_out) + "\n", encoding="utf-8")
+        return tmp
+
+    # ── Interactive Auto-Installers (Python 3.10+ & Node.js 18+) ─────────
+    def _ask_yes_no(self, prompt: str, default: bool = True) -> bool:
+        if not sys.stdin.isatty():
+            return False
+        suffix = "[Y/n]" if default else "[y/N]"
+        try:
+            ans = input(f"  {prompt} {suffix}: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if not ans:
+            return default
+        return ans in ("y", "yes")
+
+    def _detect_python_install_cmd(self) -> Optional[Tuple[str, List[str]]]:
+        """Return (label, command_list) for installing Python 3.12 on this OS, or None."""
+        uv_exe = self.find_uv()
+        if uv_exe:
+            return ("uv (Python 3.12)", [uv_exe, "python", "install", "3.12"])
+
+        if IS_MACOS:
+            brew = shutil.which("brew") or ("/opt/homebrew/bin/brew" if os.path.isfile("/opt/homebrew/bin/brew") else None)
+            if brew:
+                return ("Homebrew (python@3.12)", [brew, "install", "python@3.12"])
+            return None
+
+        if IS_WINDOWS:
+            if shutil.which("winget"):
+                return (
+                    "winget (Python 3.12)",
+                    ["winget", "install", "-e", "--id", "Python.Python.3.12", "--accept-package-agreements", "--accept-source-agreements"],
+                )
+            if shutil.which("choco"):
+                return ("Chocolatey (python312)", ["choco", "install", "python312", "-y"])
+            if shutil.which("scoop"):
+                return ("Scoop (python)", ["scoop", "install", "python"])
+            return None
+
+        # Linux
+        if shutil.which("apt-get"):
+            return ("apt (python3 + venv + pip)", ["sudo", "apt-get", "install", "-y", "python3", "python3-venv", "python3-pip"])
+        if shutil.which("dnf"):
+            return ("dnf (python3.12)", ["sudo", "dnf", "install", "-y", "python3.12"])
+        if shutil.which("pacman"):
+            return ("pacman (python)", ["sudo", "pacman", "-S", "--noconfirm", "python"])
+        if shutil.which("zypper"):
+            return ("zypper (python312)", ["sudo", "zypper", "install", "-y", "python312"])
+        return None
+
+    def _detect_node_install_cmd(self) -> Optional[Tuple[str, List[str]]]:
+        """Return (label, command_list) for installing Node.js LTS on this OS, or None."""
+        if IS_MACOS:
+            brew = shutil.which("brew") or ("/opt/homebrew/bin/brew" if os.path.isfile("/opt/homebrew/bin/brew") else None)
+            if brew:
+                return ("Homebrew (node)", [brew, "install", "node"])
+            return None
+
+        if IS_WINDOWS:
+            if shutil.which("winget"):
+                return (
+                    "winget (Node.js LTS)",
+                    ["winget", "install", "-e", "--id", "OpenJS.NodeJS.LTS", "--accept-package-agreements", "--accept-source-agreements"],
+                )
+            if shutil.which("choco"):
+                return ("Chocolatey (nodejs-lts)", ["choco", "install", "nodejs-lts", "-y"])
+            if shutil.which("scoop"):
+                return ("Scoop (nodejs-lts)", ["scoop", "install", "nodejs-lts"])
+            return None
+
+        # Linux
+        if shutil.which("apt-get"):
+            return ("apt (nodejs + npm)", ["sudo", "apt-get", "install", "-y", "nodejs", "npm"])
+        if shutil.which("dnf"):
+            return ("dnf (nodejs + npm)", ["sudo", "dnf", "install", "-y", "nodejs", "npm"])
+        if shutil.which("pacman"):
+            return ("pacman (nodejs + npm)", ["sudo", "pacman", "-S", "--noconfirm", "nodejs", "npm"])
+        if shutil.which("zypper"):
+            return ("zypper (nodejs + npm)", ["sudo", "zypper", "install", "-y", "nodejs", "npm"])
+        return None
+
+    def _print_python_manual_help(self) -> None:
+        print(f"  {Colors.CYAN}How to install Python 3.10+:{Colors.RESET}")
+        if IS_MACOS:
+            print(f"    • Homebrew: {Colors.CYAN}brew install python@3.12{Colors.RESET}")
+            print(f"    • Official: https://www.python.org/downloads/macos/")
+        elif IS_WINDOWS:
+            print(f"    • winget:   {Colors.CYAN}winget install -e --id Python.Python.3.12{Colors.RESET}")
+            print(f"    • Official: https://www.python.org/downloads/windows/")
+        else:
+            print(f"    • Debian/Ubuntu: {Colors.CYAN}sudo apt update && sudo apt install -y python3.12 python3.12-venv{Colors.RESET}")
+            print(f"    • Fedora/RHEL:   {Colors.CYAN}sudo dnf install -y python3.12{Colors.RESET}")
+            print(f"    • Official:      https://www.python.org/downloads/")
+
+    def _print_node_manual_help(self) -> None:
+        print(f"  {Colors.CYAN}How to install Node.js 18+ (includes npm):{Colors.RESET}")
+        if IS_MACOS:
+            print(f"    • Homebrew: {Colors.CYAN}brew install node{Colors.RESET}")
+            print(f"    • Official: https://nodejs.org/")
+        elif IS_WINDOWS:
+            print(f"    • winget:   {Colors.CYAN}winget install -e --id OpenJS.NodeJS.LTS{Colors.RESET}")
+            print(f"    • Official: https://nodejs.org/")
+        else:
+            print(f"    • Debian/Ubuntu: {Colors.CYAN}sudo apt update && sudo apt install -y nodejs npm{Colors.RESET}")
+            print(f"    • Fedora/RHEL:   {Colors.CYAN}sudo dnf install -y nodejs npm{Colors.RESET}")
+            print(f"    • Official:      https://nodejs.org/")
+
+    def prompt_and_install_python(self) -> bool:
+        """Inform the user Python 3.10+ is missing and offer to install it automatically."""
+        print(f"\n  {Colors.ERROR} {Colors.BOLD}Python 3.10+ is required for ATLAS backend but was not found.{Colors.RESET}")
+        installer = self._detect_python_install_cmd()
+        if not installer:
+            self._print_python_manual_help()
+            return False
+
+        label, cmd = installer
+        print(f"  {Colors.INFO} Detected installer: {Colors.CYAN}{label}{Colors.RESET} ({' '.join(cmd)})")
+        if not self._ask_yes_no(f"Would you like ATLAS to install Python 3.12 using {label} now?", default=True):
+            self._print_python_manual_help()
+            return False
+
+        print(f"  {Colors.INFO} Installing Python 3.12 via {label}...")
+        try:
+            if IS_LINUX and cmd[0] == "sudo" and "apt-get" in cmd:
+                subprocess.run(["sudo", "apt-get", "update"], check=False)
+            subprocess.run(cmd, check=True)
+            print(f"  {Colors.OK} Python installed successfully!")
+            return True
+        except subprocess.CalledProcessError as e:
+            print(f"  {Colors.ERROR} Automatic Python installation failed: {e}")
+            self._print_python_manual_help()
+            return False
+
+    def prompt_and_install_node(self, current_major: Optional[int] = None) -> bool:
+        """Inform the user Node.js 18+ is missing/outdated and offer to install it automatically."""
+        if current_major is not None:
+            print(f"\n  {Colors.ERROR} {Colors.BOLD}Node.js 18+ is required for ATLAS frontend (found v{current_major}).{Colors.RESET}")
+        else:
+            print(f"\n  {Colors.ERROR} {Colors.BOLD}Node.js (18+) and npm are required for ATLAS frontend but were not found.{Colors.RESET}")
+
+        installer = self._detect_node_install_cmd()
+        if not installer:
+            self._print_node_manual_help()
+            return False
+
+        label, cmd = installer
+        print(f"  {Colors.INFO} Detected installer: {Colors.CYAN}{label}{Colors.RESET} ({' '.join(cmd)})")
+        if not self._ask_yes_no(f"Would you like ATLAS to install Node.js LTS using {label} now?", default=True):
+            self._print_node_manual_help()
+            return False
+
+        print(f"  {Colors.INFO} Installing Node.js via {label}...")
+        try:
+            if IS_LINUX and cmd[0] == "sudo" and "apt-get" in cmd:
+                subprocess.run(["sudo", "apt-get", "update"], check=False)
+            subprocess.run(cmd, check=True)
+            print(f"  {Colors.OK} Node.js installed successfully!")
+            return True
+        except subprocess.CalledProcessError as e:
+            print(f"  {Colors.ERROR} Automatic Node.js installation failed: {e}")
+            self._print_node_manual_help()
+            return False
+
+    def ensure_venv(self, force: bool = False) -> bool:
+        if not force:
+            ok, reason = self.check_venv_health()
+            if ok:
+                return True
+            print(f"  {Colors.WARN} Python environment: {reason}")
+        else:
+            print(f"  {Colors.INFO} Rebuilding Python environment (--force)...")
+
+        py_exe, py_ver = self.find_python_310_plus()
+        uv_exe = self.find_uv()
+
+        if not py_exe and not uv_exe:
+            if self.prompt_and_install_python():
+                py_exe, py_ver = self.find_python_310_plus()
+                uv_exe = self.find_uv()
+            if not py_exe and not uv_exe:
+                print(f"  {Colors.WARN} Please restart your terminal after installing Python and re-run ATLAS.")
+                return False
+
+        # Rebuild .venv if missing, forced, broken, or copied from another machine
+        venv_py = venv_python_path(VENV_DIR)
+        needs_recreate = (
+            force
+            or not venv_py.exists()
+            or self._python_version(str(venv_py)) is None
+            or self._is_venv_relocated() is not None
+        )
+
+        if needs_recreate:
+            if VENV_DIR.exists():
+                print(f"  {Colors.INFO} Removing stale/broken .venv...")
+                shutil.rmtree(VENV_DIR)
+            print(f"  {Colors.INFO} Creating fresh .venv ({'uv' if uv_exe else py_exe})...")
+            try:
+                if uv_exe:
+                    cmd = [uv_exe, "venv", str(VENV_DIR)]
+                    if py_exe:
+                        cmd.extend(["--python", py_exe])
+                    else:
+                        cmd.extend(["--python", "3.12"])
+                    subprocess.run(cmd, check=True)
+                else:
+                    subprocess.run([py_exe, "-m", "venv", str(VENV_DIR)], check=True)  # type: ignore[list-item]
+            except subprocess.CalledProcessError as e:
+                print(f"  {Colors.ERROR} Failed to create .venv: {e}")
+                return False
+
+        # Install requirements
+        req_tmp = self._prepare_sanitized_requirements()
+        try:
+            print(f"  {Colors.INFO} Installing Python backend dependencies (this may take a few minutes on first run)...")
+            if uv_exe:
+                install_cmd = [uv_exe, "pip", "install", "--python", str(venv_py), "-r", str(req_tmp)]
+            else:
+                subprocess.run([str(venv_py), "-m", "pip", "install", "--upgrade", "pip"], check=False)
+                install_cmd = [str(venv_py), "-m", "pip", "install", "-r", str(req_tmp)]
+            subprocess.run(install_cmd, check=True)
+
+            # Install vendored raganything editable package
+            if (self.raganything_dir / "pyproject.toml").exists():
+                print(f"  {Colors.INFO} Installing vendored ATLAS engine (raganything)...")
+                if uv_exe:
+                    ra_cmd = [uv_exe, "pip", "install", "--python", str(venv_py), "-e", str(self.raganything_dir)]
+                else:
+                    ra_cmd = [str(venv_py), "-m", "pip", "install", "-e", str(self.raganything_dir)]
+                subprocess.run(ra_cmd, check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"  {Colors.ERROR} Failed to install Python dependencies: {e}")
+            return False
+        finally:
+            if req_tmp.exists():
+                req_tmp.unlink()
+
+        print(f"  {Colors.OK} Python environment ready")
+        return True
+
+    # ── Frontend Node/npm validation & setup ─────────────────────────────
+    def check_frontend_health(self) -> Tuple[bool, str]:
+        node, npm, major = self.find_node_and_npm()
+        if not node or not npm:
+            return False, "Node.js / npm not found"
+        if major is not None and major < 18:
+            return False, f"Node.js v{major} found (requires >= 18)"
+
+        vite_bin = self.node_modules / ".bin" / ("vite.cmd" if IS_WINDOWS else "vite")
+        if not self.node_modules.exists() or not vite_bin.exists():
+            return False, "frontend/node_modules not installed"
+
+        # Probe vite binary (also catches wrong-OS/quarantined esbuild)
+        try:
+            res = subprocess.run(
+                [str(vite_bin), "--version"],
+                cwd=FRONTEND_DIR,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if res.returncode != 0:
+                return False, "Vite/esbuild binary in node_modules is broken"
+        except Exception as e:
+            return False, f"Failed to run vite: {e}"
+
+        stamp = self._load_stamp()
+        current = self._current_fingerprints()
+        if stamp and stamp.get("package_lock_sha") != current["package_lock_sha"]:
+            return False, "Frontend dependencies changed since last setup"
+
+        return True, f"Node v{major or '?'} (node_modules ready)"
+
+    def ensure_frontend(self, force: bool = False) -> bool:
+        global NPM
+        node, npm, major = self.find_node_and_npm()
+        if not node or not npm or (major is not None and major < 18):
+            if self.prompt_and_install_node(current_major=major if node else None):
+                node, npm, major = self.find_node_and_npm()
+            if not node or not npm or (major is not None and major < 18):
+                print(f"  {Colors.WARN} Please restart your terminal after installing Node.js and re-run ATLAS.")
+                return False
+
+        # Keep service definition synced with resolved npm path
+        NPM = npm
+        SERVICES["frontend"].command[0] = npm
+
+        if not force:
+            ok, reason = self.check_frontend_health()
+            if ok:
+                return True
+            print(f"  {Colors.WARN} Frontend environment: {reason}")
+        else:
+            print(f"  {Colors.INFO} Reinstalling frontend node_modules (--force)...")
+
+        if force and self.node_modules.exists():
+            shutil.rmtree(self.node_modules)
+
+        print(f"  {Colors.INFO} Installing frontend dependencies (npm install)...")
+        try:
+            subprocess.run([npm, "install"], cwd=FRONTEND_DIR, check=True)
+        except subprocess.CalledProcessError as e:
+            print(f"  {Colors.ERROR} npm install failed: {e}")
+            return False
+
+        print(f"  {Colors.OK} Frontend dependencies ready")
+        return True
+
+    # ── Config & Directories ─────────────────────────────────────────────
+    def ensure_directories(self) -> None:
+        for d in [
+            LOGS_DIR,
+            PID_DIR,
+            BACKEND_DIR / "data" / "chroma_db",
+            BACKEND_DIR / "data" / "embedding_cache",
+            BACKEND_DIR / "data" / "lightrag",
+            BACKEND_DIR / "data" / "parser_output",
+            BACKEND_DIR / "data" / "uploads",
+        ]:
+            d.mkdir(parents=True, exist_ok=True)
+
+    def ensure_env_file(self) -> None:
+        if not self.env_file.exists():
+            if self.env_example.exists():
+                shutil.copy2(self.env_example, self.env_file)
+                print(f"  {Colors.OK} Created backend/.env from backend/.env.example")
+            else:
+                print(f"  {Colors.WARN} backend/.env not found (and no .env.example to copy)")
+                return
+
+        # Non-blocking check for placeholder OpenAI API key
+        try:
+            content = self.env_file.read_text(encoding="utf-8")
+            for line in content.splitlines():
+                if line.strip().startswith("OPENAI_API_KEY="):
+                    val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if not val or val == "sk-your-key-here":
+                        print(
+                            f"  {Colors.WARN} OPENAI_API_KEY in backend/.env is not set. "
+                            f"Edit {Colors.CYAN}backend/.env{Colors.RESET} to enable OpenAI models."
+                        )
+                    break
+        except Exception:
+            pass
+
+    # ── Orchestrators ────────────────────────────────────────────────────
+    def ensure_ready(self, force: bool = False, quiet_if_ok: bool = True) -> bool:
+        """Automatically detect and resolve any missing/broken prerequisites."""
+        self.ensure_directories()
+        quarantine_cleared = self.clear_macos_quarantine_if_needed()
+
+        if not force:
+            venv_ok, _ = self.check_venv_health()
+            fe_ok, _ = self.check_frontend_health()
+            env_exists = self.env_file.exists()
+            if venv_ok and fe_ok and env_exists and not quarantine_cleared:
+                # Write stamp if missing (e.g. first run on an already-working env)
+                if not self.stamp_file.exists():
+                    self._save_stamp(self._current_fingerprints())
+                if not quiet_if_ok:
+                    print(f"  {Colors.OK} Environment already ready!")
+                return True
+
+        print(f"{Colors.BOLD}Preparing ATLAS environment...{Colors.RESET}")
+        self.ensure_env_file()
+
+        if not self.ensure_venv(force=force):
+            return False
+        if not self.ensure_frontend(force=force):
+            return False
+
+        self._save_stamp(self._current_fingerprints())
+        print(f"{Colors.GREEN}✓ Environment ready{Colors.RESET}\n")
+        return True
+
+    def diagnose(self) -> bool:
+        """Print a read-only diagnostic report of all prerequisites."""
+        print(f"{Colors.BOLD}Environment Diagnostics{Colors.RESET}")
+        print("─" * 70)
+        all_ok = True
+
+        # OS / Architecture
+        print(f"  {'Platform':<22} {Colors.INFO} {platform.system()} {platform.machine()}")
+
+        # Quarantine (macOS)
+        if sys.platform == "darwin":
+            q = self.has_macos_quarantine(ROOT_DIR) or self.has_macos_quarantine(VENV_DIR)
+            if q:
+                all_ok = False
+                print(f"  {'macOS Quarantine':<22} {Colors.WARN} Present (run `./atlas setup` to clear)")
+            else:
+                print(f"  {'macOS Quarantine':<22} {Colors.OK} Clean")
+
+        # System Python 3.10+
+        py_exe, py_ver = self.find_python_310_plus()
+        if py_exe and py_ver:
+            print(f"  {'System Python':<22} {Colors.OK} {py_ver[0]}.{py_ver[1]}.{py_ver[2]} ({py_exe})")
+        else:
+            all_ok = False
+            print(f"  {'System Python':<22} {Colors.ERROR} Python 3.10+ not found")
+
+        # uv
+        uv_exe = self.find_uv()
+        if uv_exe:
+            print(f"  {'uv (fast installer)':<22} {Colors.OK} {uv_exe}")
+        else:
+            print(f"  {'uv (fast installer)':<22} {Colors.GRAY} Not installed (will use venv + pip)")
+
+        # .venv health
+        venv_ok, venv_msg = self.check_venv_health()
+        if venv_ok:
+            print(f"  {'Backend .venv':<22} {Colors.OK} {venv_msg}")
+        else:
+            all_ok = False
+            print(f"  {'Backend .venv':<22} {Colors.ERROR} {venv_msg}")
+
+        # Node / npm & node_modules
+        fe_ok, fe_msg = self.check_frontend_health()
+        if fe_ok:
+            print(f"  {'Frontend Node/npm':<22} {Colors.OK} {fe_msg}")
+        else:
+            all_ok = False
+            print(f"  {'Frontend Node/npm':<22} {Colors.ERROR} {fe_msg}")
+
+        # .env
+        if self.env_file.exists():
+            print(f"  {'backend/.env':<22} {Colors.OK} Present")
+        else:
+            all_ok = False
+            print(f"  {'backend/.env':<22} {Colors.WARN} Missing (will auto-create from .env.example)")
+
+        # Global CLI command
+        cli_ok, cli_msg = self.is_global_cli_installed()
+        if cli_ok:
+            print(f"  {'Global `atlas` CLI':<22} {Colors.OK} {cli_msg}")
+        else:
+            print(f"  {'Global `atlas` CLI':<22} {Colors.GRAY} Not installed (optional: run `./atlas install-cli`)")
+
+        print()
+        if all_ok:
+            print(f"  {Colors.GREEN}{Colors.BOLD}✓ All prerequisites look healthy!{Colors.RESET}")
+        else:
+            print(f"  {Colors.YELLOW}{Colors.BOLD}! Issues found — run `{Colors.CYAN}./atlas setup{Colors.YELLOW}` (or `./atlas start`) to auto-fix.{Colors.RESET}")
+        return all_ok
+
+    # ── Global CLI Installation (macOS / Linux / Windows) ────────────────
+    _RC_START = "# >>> ATLAS CLI >>>"
+    _RC_END = "# <<< ATLAS CLI <<<"
+
+    def _unix_shell_rc(self) -> Path:
+        shell = os.environ.get("SHELL", "")
+        if "zsh" in shell or IS_MACOS:
+            return Path.home() / ".zshrc"
+        if "bash" in shell:
+            bashrc = Path.home() / ".bashrc"
+            return bashrc if bashrc.exists() or IS_LINUX else Path.home() / ".bash_profile"
+        return Path.home() / ".profile"
+
+    def is_global_cli_installed(self) -> Tuple[bool, str]:
+        if IS_WINDOWS:
+            try:
+                import winreg  # type: ignore[import-not-found]
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ) as key:
+                    try:
+                        user_path, _ = winreg.QueryValueEx(key, "Path")
+                    except FileNotFoundError:
+                        user_path = ""
+                entries = [p.strip().rstrip("\\").lower() for p in user_path.split(";") if p.strip()]
+                if str(ROOT_DIR).rstrip("\\").lower() in entries:
+                    return True, f"In User PATH ({ROOT_DIR})"
+            except Exception:
+                pass
+            return False, "Not in User PATH"
+
+        link = Path.home() / ".local" / "bin" / "atlas"
+        target = ROOT_DIR / "atlas"
+        if link.is_symlink() and link.resolve() == target.resolve():
+            in_path = shutil.which("atlas") is not None
+            return True, f"{link} ({'on PATH' if in_path else 'restart terminal to load PATH'})"
+        return False, "Not installed"
+
+    def install_global_cli(self) -> bool:
+        """Install `atlas` globally so typing `atlas` works from any terminal/CMD."""
+        if IS_WINDOWS:
+            try:
+                import ctypes
+                import winreg  # type: ignore[import-not-found]
+
+                root_str = str(ROOT_DIR)
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    "Environment",
+                    0,
+                    winreg.KEY_READ | winreg.KEY_SET_VALUE,
+                ) as key:
+                    try:
+                        current_path, reg_type = winreg.QueryValueEx(key, "Path")
+                    except FileNotFoundError:
+                        current_path, reg_type = "", winreg.REG_EXPAND_SZ
+
+                    entries = [p for p in current_path.split(";") if p.strip()]
+                    norm_entries = [p.strip().rstrip("\\").lower() for p in entries]
+                    if root_str.rstrip("\\").lower() not in norm_entries:
+                        entries.append(root_str)
+                        new_path = ";".join(entries)
+                        winreg.SetValueEx(key, "Path", 0, reg_type, new_path)
+                        # Notify Windows Explorer / terminals of environment change
+                        try:
+                            ctypes.windll.user32.SendMessageTimeoutW(
+                                0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, None
+                            )
+                        except Exception:
+                            pass
+                        print(f"  {Colors.OK} Added {root_str} to your Windows User PATH")
+                    else:
+                        print(f"  {Colors.OK} {root_str} is already in your Windows User PATH")
+
+                print(f"\n  {Colors.CYAN}Open a new CMD or PowerShell window and run:{Colors.RESET} atlas")
+                return True
+            except Exception as e:
+                print(f"  {Colors.ERROR} Failed to update Windows PATH: {e}")
+                return False
+
+        # macOS / Linux: symlink ~/.local/bin/atlas -> <ROOT_DIR>/atlas
+        local_bin = Path.home() / ".local" / "bin"
+        local_bin.mkdir(parents=True, exist_ok=True)
+        target = ROOT_DIR / "atlas"
+        link = local_bin / "atlas"
+
+        try:
+            # Ensure target is executable
+            mode = target.stat().st_mode
+            os.chmod(target, mode | 0o111)
+
+            if link.exists() or link.is_symlink():
+                link.unlink()
+            link.symlink_to(target)
+            print(f"  {Colors.OK} Linked {link} -> {target}")
+        except Exception as e:
+            print(f"  {Colors.ERROR} Failed to create symlink {link}: {e}")
+            return False
+
+        # Ensure ~/.local/bin is on PATH in shell rc file
+        path_entries = os.environ.get("PATH", "").split(os.pathsep)
+        local_bin_str = str(local_bin)
+        if local_bin_str not in path_entries and "~/.local/bin" not in path_entries:
+            rc_file = self._unix_shell_rc()
+            existing = rc_file.read_text(encoding="utf-8", errors="ignore") if rc_file.exists() else ""
+            if self._RC_START not in existing:
+                block = f"\n{self._RC_START}\nexport PATH=\"$HOME/.local/bin:$PATH\"\n{self._RC_END}\n"
+                with open(rc_file, "a", encoding="utf-8") as f:
+                    f.write(block)
+                print(f"  {Colors.OK} Added ~/.local/bin to PATH in {rc_file}")
+                print(f"\n  {Colors.CYAN}Run:{Colors.RESET} source {rc_file}   {Colors.DIM}(or open a new terminal){Colors.RESET}")
+            else:
+                print(f"  {Colors.OK} PATH entry already present in {rc_file}")
+        else:
+            print(f"  {Colors.OK} ~/.local/bin is already on your PATH")
+
+        print(f"  {Colors.GREEN}{Colors.BOLD}✓ You can now type `atlas` from anywhere!{Colors.RESET}")
+        return True
+
+    def uninstall_global_cli(self) -> bool:
+        """Remove global `atlas` command from PATH / ~/.local/bin."""
+        if IS_WINDOWS:
+            try:
+                import ctypes
+                import winreg  # type: ignore[import-not-found]
+
+                root_norm = str(ROOT_DIR).rstrip("\\").lower()
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    "Environment",
+                    0,
+                    winreg.KEY_READ | winreg.KEY_SET_VALUE,
+                ) as key:
+                    try:
+                        current_path, reg_type = winreg.QueryValueEx(key, "Path")
+                    except FileNotFoundError:
+                        current_path, reg_type = "", winreg.REG_EXPAND_SZ
+
+                    entries = [p for p in current_path.split(";") if p.strip() and p.strip().rstrip("\\").lower() != root_norm]
+                    winreg.SetValueEx(key, "Path", 0, reg_type, ";".join(entries))
+                    try:
+                        ctypes.windll.user32.SendMessageTimeoutW(
+                            0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, None
+                        )
+                    except Exception:
+                        pass
+                print(f"  {Colors.OK} Removed {ROOT_DIR} from Windows User PATH")
+                return True
+            except Exception as e:
+                print(f"  {Colors.ERROR} Failed to update Windows PATH: {e}")
+                return False
+
+        link = Path.home() / ".local" / "bin" / "atlas"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+            print(f"  {Colors.OK} Removed {link}")
+        else:
+            print(f"  {Colors.GRAY} {link} not found")
+
+        for rc_name in (".zshrc", ".bashrc", ".bash_profile", ".profile"):
+            rc_file = Path.home() / rc_name
+            if not rc_file.exists():
+                continue
+            text = rc_file.read_text(encoding="utf-8", errors="ignore")
+            if self._RC_START in text and self._RC_END in text:
+                before = text.split(self._RC_START, 1)[0].rstrip("\n")
+                after = text.split(self._RC_END, 1)[1].lstrip("\n")
+                cleaned = (before + ("\n" + after if after else "\n")) if before else after
+                rc_file.write_text(cleaned, encoding="utf-8")
+                print(f"  {Colors.OK} Removed ATLAS PATH block from {rc_file}")
+        return True
+
+
+# ─── Service Manager ────────────────────────────────────────────────────
+class ServiceManager:
+    def __init__(self):
+        self.processes: Dict[str, subprocess.Popen] = {}
+        self.log_handles: Dict[str, any] = {}
+
+    def start_service(self, service_name: str) -> bool:
+        config = SERVICES[service_name]
+        url = f"http://localhost:{config.port}"
+
+        # Check if already running
+        if self.is_running(service_name):
+            print(f"  {Colors.WARN} {service_name} already running  {Colors.CYAN}{url}{Colors.RESET}")
+            return True
+
+        print(f"  {Colors.INFO} Starting {service_name}...")
+
+        # Prepare environment
+        env = os.environ.copy()
+        env.update(config.env)
+
+        # Open log file
+        log_handle = None
+        if config.log_file:
+            log_handle = open(config.log_file, 'a')
+            self.log_handles[service_name] = log_handle
+
+        try:
+            popen_kwargs: Dict[str, Any] = {
+                "cwd": config.cwd,
+                "env": env,
+                "stdout": log_handle,
+                "stderr": subprocess.STDOUT,
+            }
+            if IS_WINDOWS:
+                popen_kwargs["creationflags"] = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+            else:
+                popen_kwargs["start_new_session"] = True
+
+            proc = subprocess.Popen(config.command, **popen_kwargs)
+
+            self.processes[service_name] = proc
+            write_pid(service_name, proc.pid)
+
+            # Wait for startup
+            if self.wait_for_health(service_name, config.startup_timeout):
+                print(f"  {Colors.OK} {service_name} started (PID: {proc.pid})  {Colors.CYAN}{url}{Colors.RESET}")
+                return True
+            else:
+                print(f"  {Colors.ERROR} {service_name} failed to start")
+                self.stop_service(service_name)
+                return False
+
+        except Exception as e:
+            print(f"  {Colors.ERROR} Failed to start {service_name}: {e}")
+            if log_handle:
+                log_handle.close()
+            return False
+
+    def wait_for_health(self, service_name: str, timeout: int) -> bool:
+        config = SERVICES[service_name]
+        start = time.time()
+
+        while time.time() - start < timeout:
+            # Check if process died
+            if service_name in self.processes:
+                proc = self.processes[service_name]
+                if proc.poll() is not None:
+                    return False
+
+            # Check port
+            if is_port_open(config.port):
+                # Check health endpoint
+                status_code, _ = http_get(
+                    f"http://127.0.0.1:{config.port}{config.health_endpoint}",
+                    timeout=2.0,
+                )
+                if status_code == 200:
+                    return True
+
+            time.sleep(0.5)
+
+        return False
+
+    def _free_port_if_occupied(self, port: int) -> None:
+        """Terminate any orphaned process still holding the service port."""
+        if not is_port_open(port):
+            return
+        if IS_WINDOWS:
+            try:
+                out = subprocess.check_output(
+                    ["netstat", "-ano"], stderr=subprocess.DEVNULL, text=True, timeout=5
+                )
+                for line in out.splitlines():
+                    if f":{port} " in line and "LISTENING" in line:
+                        pid_str = line.strip().split()[-1]
+                        if pid_str.isdigit():
+                            subprocess.run(
+                                ["taskkill", "/PID", pid_str, "/T", "/F"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+            except Exception:
+                pass
+        else:
+            try:
+                out = subprocess.check_output(
+                    ["lsof", "-ti", f"tcp:{port}"], stderr=subprocess.DEVNULL, text=True, timeout=5
+                ).strip()
+                for pid_str in out.splitlines():
+                    if pid_str.strip().isdigit():
+                        try:
+                            os.kill(int(pid_str.strip()), signal.SIGTERM)
+                        except OSError:
+                            pass
+                time.sleep(0.5)
+            except Exception:
+                pass
+
+    def stop_service(self, service_name: str) -> bool:
+        # Kill process tree cross-platform
+        pid = read_pid(service_name)
+        if pid:
+            if IS_WINDOWS:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                    time.sleep(1)
+                    try:
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                except ProcessLookupError:
+                    pass
+
+        # Also clean up any orphaned process holding the port
+        self._free_port_if_occupied(SERVICES[service_name].port)
+
+        # Clean up
+        if service_name in self.processes:
+            del self.processes[service_name]
+        if service_name in self.log_handles:
+            self.log_handles[service_name].close()
+            del self.log_handles[service_name]
+        remove_pid(service_name)
+
+        return True
+
+    def is_running(self, service_name: str) -> bool:
+        pid = read_pid(service_name)
+        if not pid:
+            return False
+
+        # Check if process exists
+        if not is_pid_alive(pid):
+            remove_pid(service_name)
+            return False
+
+        # Check port
+        return is_port_open(SERVICES[service_name].port)
+
+    def get_status(self, service_name: str) -> ServiceStatus:
+        config = SERVICES[service_name]
+        pid = read_pid(service_name)
+
+        if not pid:
+            return ServiceStatus(name=service_name, running=False)
+
+        proc_info = get_process_info(pid)
+        if not proc_info:
+            remove_pid(service_name)
+            return ServiceStatus(name=service_name, running=False)
+
+        # Check health
+        healthy, _ = check_health(config.port, config.health_endpoint)
+
+        proc_info.name = service_name
+        proc_info.port = config.port
+        proc_info.healthy = healthy
+        proc_info.log_tail = tail_log(config.log_file) if config.log_file else []
+
+        return proc_info
+
+    def stop_all(self):
+        for name in SERVICES:
+            self.stop_service(name)
+
+
+# ─── Command Implementations ────────────────────────────────────────────
+def cmd_setup(args):
+    print_banner()
+    force = getattr(args, "force", False) if args else False
+    env_mgr = EnvironmentManager()
+    if not env_mgr.ensure_ready(force=force, quiet_if_ok=False):
+        sys.exit(1)
+
+
+def cmd_doctor(args):
+    print_banner()
+    env_mgr = EnvironmentManager()
+    ok = env_mgr.diagnose()
+    if not ok and args is not None:
+        sys.exit(1)
+
+
+def cmd_install_cli(args):
+    print_banner()
+    print(f"{Colors.BOLD}Installing global `atlas` command...{Colors.RESET}\n")
+    env_mgr = EnvironmentManager()
+    if not env_mgr.install_global_cli():
+        sys.exit(1)
+
+
+def cmd_uninstall_cli(args):
+    print_banner()
+    print(f"{Colors.BOLD}Removing global `atlas` command...{Colors.RESET}\n")
+    env_mgr = EnvironmentManager()
+    if not env_mgr.uninstall_global_cli():
+        sys.exit(1)
+
+
+def cmd_start(args):
+    print_banner()
+
+    # Smart preflight: auto-detect & resolve missing/broken prerequisites
+    env_mgr = EnvironmentManager()
+    if not env_mgr.ensure_ready(force=False, quiet_if_ok=True):
+        print(f"\n{Colors.RED}{Colors.BOLD}✗ Environment setup failed. Run `./atlas doctor` for details.{Colors.RESET}")
+        sys.exit(1)
+
+    print(f"{Colors.BOLD}Starting ATLAS services...{Colors.RESET}\n")
+
+    manager = ServiceManager()
+    success = True
+
+    for name in ["backend", "frontend"]:
+        if not manager.start_service(name):
+            success = False
+
+    if success:
+        print(f"\n{Colors.GREEN}{Colors.BOLD}✓ All services started successfully!{Colors.RESET}")
+        print(f"\n  {Colors.CYAN}Frontend:{Colors.RESET} http://localhost:5173")
+        print(f"  {Colors.CYAN}Backend API:{Colors.RESET} http://localhost:8000")
+        print(f"  {Colors.CYAN}API Docs:{Colors.RESET} http://localhost:8000/docs")
+        print(f"  {Colors.CYAN}Health:{Colors.RESET} http://localhost:8000/health")
+        print(f"\n  {Colors.DIM}Logs: {LOGS_DIR}/{Colors.RESET}")
+        print(f"  {Colors.DIM}PIDs: {PID_DIR}/{Colors.RESET}")
+    else:
+        print(f"\n{Colors.RED}{Colors.BOLD}✗ Some services failed to start{Colors.RESET}")
+        sys.exit(1)
+
+
+def cmd_stop(args):
+    print_banner()
+    print(f"{Colors.BOLD}Stopping ATLAS services...{Colors.RESET}\n")
+
+    manager = ServiceManager()
+    for name in ["frontend", "backend"]:
+        if manager.is_running(name) or is_port_open(SERVICES[name].port):
+            print(f"  {Colors.INFO} Stopping {name}...")
+            manager.stop_service(name)
+            print(f"  {Colors.OK} {name} stopped")
+        else:
+            print(f"  {Colors.GRAY} {name} not running")
+
+    print(f"\n{Colors.GREEN}All services stopped{Colors.RESET}")
+
+
+def cmd_restart(args):
+    cmd_stop(args)
+    time.sleep(1)
+    cmd_start(args)
+
+
+def cmd_status(args):
+    print_banner()
+
+    manager = ServiceManager()
+    print(f"{Colors.BOLD}Service Status{Colors.RESET}")
+    print("─" * 80)
+
+    # System info (uses psutil if available, otherwise stdlib disk usage)
+    print(f"\n{Colors.CYAN}System:{Colors.RESET}")
+    if psutil is not None:
+        cpu = psutil.cpu_percent(interval=0.5)
+        mem = psutil.virtual_memory()
+        disk = psutil.disk_usage(str(ROOT_DIR))
+        print(f"  CPU:     {cpu:>5.1f}%")
+        print(f"  Memory:  {mem.percent:>5.1f}% ({format_bytes(mem.used)}/{format_bytes(mem.total)})")
+        print(f"  Disk:    {disk.percent:>5.1f}% ({format_bytes(disk.used)}/{format_bytes(disk.total)})")
+    else:
+        du = shutil.disk_usage(str(ROOT_DIR))
+        pct = (du.used / du.total * 100.0) if du.total else 0.0
+        print(f"  Disk:    {pct:>5.1f}% ({format_bytes(du.used)}/{format_bytes(du.total)})")
+        print(f"  {Colors.DIM}(Install .venv via `./atlas setup` for live CPU/RAM metrics){Colors.RESET}")
+
+    print(f"\n{Colors.CYAN}Services:{Colors.RESET}")
+    print(f"  {'Name':<10} {'Status':<10} {'PID':<8} {'Port':<6} {'Health':<10} {'Uptime':<9} {'CPU%':>6} {'Mem(MB)':>8}  {'URL'}")
+    print(f"  {'─'*10} {'─'*10} {'─'*8} {'─'*6} {'─'*10} {'─'*9} {'─'*6} {'─'*8}  {'─'*24}")
+
+    all_healthy = True
+    for name in ["backend", "frontend"]:
+        status = manager.get_status(name)
+
+        if status.running:
+            status_str = f"{Colors.GREEN}Running{Colors.RESET}"
+            health_str = f"{Colors.GREEN}Healthy{Colors.RESET}" if status.healthy else f"{Colors.YELLOW}Degraded{Colors.RESET}"
+            uptime_str = format_uptime(status.uptime) if status.uptime else "?"
+            pid_str = str(status.pid) if status.pid else "?"
+            port_str = str(status.port) if status.port else "?"
+            cpu_str = f"{status.cpu_percent:.1f}"
+            mem_str = f"{status.memory_mb:.0f}"
+            url_str = f"{Colors.CYAN}http://localhost:{status.port}{Colors.RESET}"
+
+            if not status.healthy:
+                all_healthy = False
+        else:
+            status_str = f"{Colors.RED}Stopped{Colors.RESET}"
+            health_str = f"{Colors.GRAY}—{Colors.RESET}"
+            uptime_str = "—"
+            pid_str = "—"
+            port_str = "—"
+            cpu_str = "—"
+            mem_str = "—"
+            url_str = f"{Colors.GRAY}—{Colors.RESET}"
+            all_healthy = False
+
+        print(f"  {name:<10} {status_str:<20} {pid_str:<8} {port_str:<6} {health_str:<20} {uptime_str:<9} {cpu_str:>6} {mem_str:>8}  {url_str}")
+
+    # Show recent logs if requested
+    if args.logs:
+        print(f"\n{Colors.CYAN}Recent Logs:{Colors.RESET}")
+        for name in ["backend", "frontend"]:
+            config = SERVICES[name]
+            logs = tail_log(config.log_file, 5)
+            if logs:
+                print(f"\n  {Colors.BOLD}{name}:{Colors.RESET}")
+                for line in logs:
+                    print(f"    {Colors.GRAY}{line}{Colors.RESET}")
+
+    print(f"\n  Overall: {'All Healthy' if all_healthy else 'Issues Detected'}")
+
+
+def cmd_health(args):
+    print_banner()
+    print(f"{Colors.BOLD}Health Checks{Colors.RESET}\n")
+
+    checks = [
+        ("Backend API", "http://localhost:8000/health"),
+        ("Backend Stats", "http://localhost:8000/api/stats"),
+        ("Backend Config", "http://localhost:8000/api/config"),
+        ("Backend Documents", "http://localhost:8000/api/documents"),
+        ("ATLAS Metrics", "http://localhost:8000/api/atlas/metrics"),
+        ("Frontend", "http://localhost:5173/"),
+    ]
+
+    print(f"  {'Check':<20} {'Status':<10} {'Latency':<10} {'Details'}")
+    print(f"  {'─'*20} {'─'*10} {'─'*10} {'─'*40}")
+
+    for name, url in checks:
+        start = time.time()
+        status_code, body = http_get(url, timeout=5.0)
+        latency = (time.time() - start) * 1000
+        if status_code == 200:
+            status = f"{Colors.OK} OK"
+            try:
+                data = json.loads(body)
+                detail = str(data)[:40]
+            except Exception:
+                detail = "OK"
+        elif status_code is not None:
+            status = f"{Colors.ERROR} FAIL"
+            detail = f"HTTP {status_code}"
+        else:
+            status = f"{Colors.ERROR} DOWN"
+            detail = body[:40] if body else "Connection refused"
+            latency = 0
+
+        print(f"  {name:<20} {status:<18} {latency:>6.0f}ms  {detail}")
+
+    # Check ports
+    print(f"\n  {'Port Check':<20} {'Status':<10}")
+    print(f"  {'─'*20} {'─'*10}")
+    for name, config in SERVICES.items():
+        open_status = is_port_open(config.port)
+        status = f"{Colors.OK} Open" if open_status else f"{Colors.ERROR} Closed"
+        print(f"  {name.capitalize()} ({config.port}): {status:<18}")
+
+
+def cmd_logs(args):
+    print_banner()
+    print(f"{Colors.BOLD}Service Logs{Colors.RESET}\n")
+
+    lines = args.lines or 50
+    follow = args.follow
+
+    for name in ["backend", "frontend"]:
+        config = SERVICES[name]
+        print(f"\n{Colors.CYAN}{name.upper()} ({config.log_file}){Colors.RESET}")
+        print("─" * 80)
+
+        if follow:
+            follow_log(config.log_file, lines)
+        else:
+            logs = tail_log(config.log_file, lines)
+            if logs:
+                for line in logs:
+                    print(f"  {Colors.GRAY}{line}{Colors.RESET}")
+            else:
+                print(f"  {Colors.DIM}(no logs){Colors.RESET}")
+
+
+def cmd_build(args):
+    print_banner()
+    env_mgr = EnvironmentManager()
+    if not env_mgr.ensure_frontend(force=False):
+        sys.exit(1)
+    print(f"{Colors.BOLD}Building frontend for production...{Colors.RESET}\n")
+
+    result = subprocess.run([NPM, "run", "build"], cwd=FRONTEND_DIR)
+    if result.returncode == 0:
+        print(f"\n{Colors.GREEN}Build successful! Output in {FRONTEND_DIR}/dist{Colors.RESET}")
+    else:
+        print(f"\n{Colors.RED}Build failed{Colors.RESET}")
+        sys.exit(1)
+
+
+def cmd_clean(args):
+    print_banner()
+    print(f"{Colors.BOLD}Cleaning build artifacts...{Colors.RESET}\n")
+
+    dirs_to_clean = [
+        FRONTEND_DIR / "dist",
+        FRONTEND_DIR / "node_modules" / ".cache",
+        BACKEND_DIR / "__pycache__",
+        BACKEND_DIR / ".pytest_cache",
+        LOGS_DIR,
+        PID_DIR,
+    ]
+
+    for d in dirs_to_clean:
+        if d.exists():
+            if d.is_dir():
+                import shutil
+                shutil.rmtree(d)
+                print(f"  {Colors.OK} Removed {d}")
+            else:
+                d.unlink()
+                print(f"  {Colors.OK} Removed {d}")
+
+    print(f"\n{Colors.GREEN}Clean complete{Colors.RESET}")
+
+
+def cmd_version(args):
+    print_banner()
+    print("ATLAS - Advanced RAG System")
+    print("Version: 1.0.0")
+    print("Author: SR")
+    print(f"Root: {ROOT_DIR}")
+
+
+# ─── Interactive Menu ────────────────────────────────────────────────────
+def print_menu():
+    print_banner()
+    print(f"  {Colors.CYAN}{Colors.BOLD}ATLAS Control Panel{Colors.RESET}\n")
+
+    manager = ServiceManager()
+
+    # Quick status lines with URLs when running
+    backend_running = manager.is_running("backend")
+    frontend_running = manager.is_running("frontend")
+
+    backend_url = f"  {Colors.CYAN}http://localhost:{SERVICES['backend'].port}{Colors.RESET}  {Colors.DIM}(docs: /docs){Colors.RESET}" if backend_running else ""
+    frontend_url = f"  {Colors.CYAN}http://localhost:{SERVICES['frontend'].port}{Colors.RESET}" if frontend_running else ""
+
+    backend_status = f"{Colors.GREEN}● Running{Colors.RESET}{backend_url}" if backend_running else f"{Colors.RED}● Stopped{Colors.RESET}"
+    frontend_status = f"{Colors.GREEN}● Running{Colors.RESET}{frontend_url}" if frontend_running else f"{Colors.RED}● Stopped{Colors.RESET}"
+
+    print(f"  Backend:  {backend_status}")
+    print(f"  Frontend: {frontend_status}")
+    print(f"  ─────────────────────────────────────────────────────────\n")
+
+    print(f"  {Colors.BOLD}{Colors.WHITE}Main Actions:{Colors.RESET}")
+    print(f"    {Colors.CYAN}1{Colors.RESET}  Start All Services")
+    print(f"    {Colors.CYAN}2{Colors.RESET}  Stop All Services")
+    print(f"    {Colors.CYAN}3{Colors.RESET}  Restart All Services")
+    print(f"")
+    print(f"  {Colors.BOLD}{Colors.WHITE}Information:{Colors.RESET}")
+    print(f"    {Colors.CYAN}4{Colors.RESET}  Service Status (detailed)")
+    print(f"    {Colors.CYAN}5{Colors.RESET}  Health Checks")
+    print(f"    {Colors.CYAN}6{Colors.RESET}  View Logs")
+    print(f"    {Colors.CYAN}7{Colors.RESET}  Follow Logs (live)")
+    print(f"")
+    print(f"  {Colors.BOLD}{Colors.WHITE}Maintenance:{Colors.RESET}")
+    print(f"    {Colors.CYAN}8{Colors.RESET}  Build Frontend (production)")
+    print(f"    {Colors.CYAN}9{Colors.RESET}  Clean Artifacts & Logs")
+    print(f"    {Colors.CYAN}s{Colors.RESET}  Setup / Repair Environment")
+    print(f"    {Colors.CYAN}d{Colors.RESET}  Environment Doctor (diagnose)")
+    print(f"    {Colors.CYAN}i{Colors.RESET}  Install Global `atlas` Command (terminal/CMD)")
+    print(f"")
+    print(f"  {Colors.BOLD}{Colors.WHITE}Other:{Colors.RESET}")
+    print(f"    {Colors.CYAN}v{Colors.RESET}  Version Info")
+    print(f"    {Colors.CYAN}h{Colors.RESET}  Help / Command Line Usage")
+    print(f"    {Colors.CYAN}q{Colors.RESET}  Quit")
+    print(f"")
+    print(f"  {Colors.DIM}Enter choice [1-9, s, d, i, v, h, q]: {Colors.RESET}", end="")
+
+
+def run_interactive():
+    """Run the interactive menu loop"""
+    # Smart auto-bootstrap on first launch
+    env_mgr = EnvironmentManager()
+    env_mgr.ensure_ready(force=False, quiet_if_ok=True)
+
+    while True:
+        try:
+            print_menu()
+            choice = input().strip().lower()
+            print()
+
+            if choice == '1':
+                # Start all
+                cmd_start(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == '2':
+                # Stop all
+                cmd_stop(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == '3':
+                # Restart all
+                cmd_restart(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == '4':
+                # Status
+                class Args:
+                    logs = True
+                cmd_status(Args())
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == '5':
+                # Health checks
+                cmd_health(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == '6':
+                # View logs
+                class Args:
+                    lines = 50
+                    follow = False
+                cmd_logs(Args())
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == '7':
+                # Follow logs
+                class Args:
+                    lines = 50
+                    follow = True
+                cmd_logs(Args())
+                # After follow exits, continue loop
+
+            elif choice == '8':
+                # Build
+                cmd_build(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == '9':
+                # Clean
+                print(f"{Colors.YELLOW}This will remove all logs, build artifacts, and PID files.{Colors.RESET}")
+                confirm = input(f"{Colors.DIM}Are you sure? [y/N]: {Colors.RESET}").strip().lower()
+                if confirm == 'y':
+                    cmd_clean(None)
+                else:
+                    print(f"{Colors.GRAY}Cancelled{Colors.RESET}")
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == 's':
+                # Setup / Repair Environment
+                cmd_setup(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == 'd':
+                # Environment Doctor
+                cmd_doctor(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == 'i':
+                # Install / Uninstall Global CLI Command
+                env_mgr = EnvironmentManager()
+                installed, msg = env_mgr.is_global_cli_installed()
+                if installed:
+                    print(f"  {Colors.OK} Global `atlas` command is already installed ({msg}).")
+                    ans = input(f"  {Colors.DIM}Remove global `atlas` command? [y/N]: {Colors.RESET}").strip().lower()
+                    if ans == 'y':
+                        cmd_uninstall_cli(None)
+                else:
+                    cmd_install_cli(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == 'v':
+                # Version
+                cmd_version(None)
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == 'h':
+                # Help
+                print_help()
+                input(f"\n{Colors.DIM}Press Enter to continue...{Colors.RESET}")
+
+            elif choice == 'q' or choice == 'quit' or choice == 'exit':
+                print(f"{Colors.GRAY}Goodbye!{Colors.RESET}")
+                break
+
+            else:
+                print(f"{Colors.RED}Invalid choice: {choice}{Colors.RESET}")
+                time.sleep(1)
+
+        except KeyboardInterrupt:
+            print(f"\n{Colors.YELLOW}Interrupted{Colors.RESET}")
+            break
+        except EOFError:
+            print(f"\n{Colors.GRAY}Goodbye!{Colors.RESET}")
+            break
+
+
+def print_help():
+    print_banner()
+    print(f"{Colors.BOLD}ATLAS - Advanced RAG System Launcher{Colors.RESET}\n")
+    print(f"  {Colors.CYAN}Interactive Mode:{Colors.RESET}")
+    print(f"    atlas              - Launch interactive menu")
+    print(f"")
+    print(f"  {Colors.CYAN}Command Line Usage:{Colors.RESET}")
+    print(f"    atlas setup        - Install/repair venv, node_modules, and .env")
+    print(f"    atlas setup --force - Force clean rebuild of venv & node_modules")
+    print(f"    atlas doctor       - Diagnose environment without making changes")
+    print(f"    atlas install-cli  - Register `atlas` globally in your terminal/CMD")
+    print(f"    atlas uninstall-cli - Remove global `atlas` command from PATH")
+    print(f"    atlas start        - Prepare environment (if needed) and start all services")
+    print(f"    atlas stop         - Stop all services")
+    print(f"    atlas restart      - Restart all services")
+    print(f"    atlas status       - Show service status")
+    print(f"    atlas status --logs - Show status with recent logs")
+    print(f"    atlas health       - Run health checks")
+    print(f"    atlas logs         - Show recent logs (50 lines)")
+    print(f"    atlas logs -n 100  - Show last 100 lines")
+    print(f"    atlas logs -f      - Follow logs in real-time")
+    print(f"    atlas build        - Build frontend for production")
+    print(f"    atlas clean        - Clean build artifacts, logs, PIDs")
+    print(f"    atlas version      - Show version info")
+    print(f"    atlas --help       - Show this help")
+    print(f"")
+    print(f"  {Colors.CYAN}Services:{Colors.RESET}")
+    print(f"    Backend:  FastAPI on port 8000 (http://localhost:8000)")
+    print(f"    Frontend: Vite + React on port 5173 (http://localhost:5173)")
+    print(f"")
+    print(f"  {Colors.CYAN}Logs:{Colors.RESET} {LOGS_DIR}/")
+    print(f"  {Colors.CYAN}PIDs:{Colors.RESET} {PID_DIR}/")
+
+
+# ─── Main ────────────────────────────────────────────────────────────────
+def main():
+    # If no arguments provided, run interactive mode
+    if len(sys.argv) == 1:
+        run_interactive()
+        return
+
+    parser = argparse.ArgumentParser(
+        description="ATLAS - Advanced RAG System Launcher",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  atlas                  Interactive menu
+  atlas start            Start all services
+  atlas stop             Stop all services
+  atlas restart          Restart all services
+  atlas status           Show service status
+  atlas status --logs    Show status with recent logs
+  atlas health           Run health checks
+  atlas logs             Show recent logs
+  atlas logs -f          Follow logs in real-time
+  atlas build            Build frontend for production
+  atlas clean            Clean build artifacts
+        """
+    )
+
+    parser.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
+
+    subparsers = parser.add_subparsers(dest="command", help="Commands")
+
+    # setup
+    setup_parser = subparsers.add_parser("setup", help="Install or repair environment prerequisites")
+    setup_parser.add_argument("--force", action="store_true", help="Force clean rebuild of .venv and node_modules")
+
+    # doctor
+    subparsers.add_parser("doctor", help="Diagnose environment and prerequisites")
+
+    # install-cli / uninstall-cli
+    subparsers.add_parser("install-cli", help="Install `atlas` globally in your terminal/CMD PATH")
+    subparsers.add_parser("uninstall-cli", help="Remove global `atlas` command from PATH")
+
+    # start
+    subparsers.add_parser("start", help="Start all services")
+
+    # stop
+    subparsers.add_parser("stop", help="Stop all services")
+
+    # restart
+    subparsers.add_parser("restart", help="Restart all services")
+
+    # status
+    status_parser = subparsers.add_parser("status", help="Show service status")
+    status_parser.add_argument("--logs", action="store_true", help="Show recent logs")
+
+    # health
+    subparsers.add_parser("health", help="Run health checks")
+
+    # logs
+    logs_parser = subparsers.add_parser("logs", help="Show service logs")
+    logs_parser.add_argument("-n", "--lines", type=int, default=50, help="Number of lines")
+    logs_parser.add_argument("-f", "--follow", action="store_true", help="Follow logs")
+
+    # build
+    subparsers.add_parser("build", help="Build frontend for production")
+
+    # clean
+    subparsers.add_parser("clean", help="Clean build artifacts")
+
+    # version
+    subparsers.add_parser("version", help="Show version info")
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        sys.exit(1)
+
+    # Route to command
+    commands = {
+        "setup": cmd_setup,
+        "doctor": cmd_doctor,
+        "install-cli": cmd_install_cli,
+        "uninstall-cli": cmd_uninstall_cli,
+        "start": cmd_start,
+        "stop": cmd_stop,
+        "restart": cmd_restart,
+        "status": cmd_status,
+        "health": cmd_health,
+        "logs": cmd_logs,
+        "build": cmd_build,
+        "clean": cmd_clean,
+        "version": cmd_version,
+    }
+
+    if args.command in commands:
+        try:
+            commands[args.command](args)
+        except KeyboardInterrupt:
+            print(f"\n{Colors.YELLOW}Interrupted{Colors.RESET}")
+            sys.exit(130)
+        except Exception as e:
+            print(f"\n{Colors.RED}Error: {e}{Colors.RESET}")
+            if args.verbose:
+                import traceback
+                traceback.print_exc()
+            sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
