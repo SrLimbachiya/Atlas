@@ -1089,19 +1089,42 @@ async def admin_rerank_sandbox(
     req: RerankTestRequest,
     user: Dict[str, Any] = Depends(auth.get_current_user),
 ):
-    """Live Rerank Inspector: runs Hybrid Retrieval + Multi-Stage Reranking and returns Before/After diagnostics."""
+    """Live Manual Re-Rank & Inspector: runs Hybrid Retrieval + Multi-Stage Reranking with full per-stage telemetry."""
     auth.assert_system_permission(user, "manage_settings")
+    t_total_start = time.time()
     allowed_spaces = _resolve_readable_spaces(user, req.space_id)
     if not allowed_spaces:
-        return {"before": [], "after": [], "diagnostics": {"message": "No readable spaces"}}
+        return {"before": [], "after": [], "stages": [], "totalLatencyMs": 0, "diagnostics": {"message": "No readable spaces"}}
 
     smart = model_router.get_smart_retrieval_config()
+    emb_cfg = model_router.get_task_config_raw("embedding")
     top_k = req.top_k or smart["topK"]
     rerank_top_k = req.rerank_top_k or smart["rerankTopK"]
+    stages: List[Dict[str, Any]] = []
 
+    # Stage 1: Query Preparation (Rewrite / HyDE)
+    t1 = time.time()
     search_query = await model_router.enhance_query_for_retrieval(
         req.query, user_id=user["id"], username=user["username"], space_id=req.space_id
     )
+    t1_ms = int((time.time() - t1) * 1000)
+    rewrite_active = bool(smart.get("enableQueryRewrite") or smart.get("enableHyde"))
+    stages.append(
+        {
+            "id": "query_prep",
+            "title": "Query Preparation",
+            "status": "completed" if rewrite_active else "skipped",
+            "latencyMs": t1_ms,
+            "summary": (
+                f"Expanded via {'HyDE + ' if smart.get('enableHyde') else ''}{'Query Rewrite' if smart.get('enableQueryRewrite') else ''}".strip(" +")
+                if rewrite_active and search_query != req.query
+                else "Used original query directly (Rewrite/HyDE off)" if not rewrite_active else "Kept query unchanged"
+            ),
+        }
+    )
+
+    # Stage 2: Query Embedding
+    t2 = time.time()
     query_embedding = (
         await asyncio.to_thread(
             model_router.embed_texts_task_sync,
@@ -1112,7 +1135,19 @@ async def admin_rerank_sandbox(
             space_id=req.space_id,
         )
     )[0]
+    t2_ms = int((time.time() - t2) * 1000)
+    stages.append(
+        {
+            "id": "embedding",
+            "title": "Query Vectorization",
+            "status": "completed",
+            "latencyMs": t2_ms,
+            "summary": f"{emb_cfg.get('provider')}/{emb_cfg.get('model')} → {len(query_embedding)}d normalized vector",
+        }
+    )
 
+    # Stage 3: Candidate Retrieval (Hybrid Vector + BM25 RRF or Dense Vector)
+    t3 = time.time()
     vs = get_vector_store()
     if smart["enableHybridSearch"]:
         candidates = vs.hybrid_search(
@@ -1130,7 +1165,21 @@ async def admin_rerank_sandbox(
             similarity_threshold=smart["similarityThreshold"],
             allowed_space_ids=allowed_spaces,
         )
+    t3_ms = int((time.time() - t3) * 1000)
+    stages.append(
+        {
+            "id": "retrieval",
+            "title": "Candidate Retrieval",
+            "status": "completed" if candidates else "warning",
+            "latencyMs": t3_ms,
+            "summary": (
+                f"Retrieved {len(candidates)} candidate(s) across {len(allowed_spaces)} space(s) via "
+                + (f"Hybrid Vector + BM25 RRF (α={smart['hybridAlpha']})" if smart["enableHybridSearch"] else "Dense Vector only")
+            ),
+        }
+    )
 
+    # Stage 4 & 5: Neural Reranking + Quality Filtering & MMR Diversity
     diag = await model_router.rerank_with_diagnostics(
         req.query,
         candidates,
@@ -1138,6 +1187,38 @@ async def admin_rerank_sandbox(
         user_id=user["id"],
         username=user["username"],
         space_id=req.space_id,
+    )
+    fstats = diag.get("filterStats") or {}
+    stages.append(
+        {
+            "id": "rerank",
+            "title": "Neural Re-Ranking",
+            "status": "warning" if diag.get("fallbackUsed") else ("skipped" if not smart.get("enableReranking") else "completed"),
+            "latencyMs": int(diag.get("latencyMs") or 0),
+            "summary": (
+                f"Fallback to Hybrid RRF ({diag.get('provider')}/{diag.get('model')})"
+                if diag.get("fallbackUsed")
+                else f"Scored {len(candidates)} chunks via {diag.get('provider')}/{diag.get('model')} (sigmoid-calibrated + exact-match boost)"
+                if smart.get("enableReranking")
+                else "Neural reranking disabled — preserved initial retrieval order"
+            ),
+        }
+    )
+    dropped_low = int(fstats.get("filteredLowConfidence") or 0)
+    dropped_dup = int(fstats.get("filteredDuplicates") or 0)
+    dropped_cap = int(fstats.get("filteredPerDocCap") or 0)
+    stages.append(
+        {
+            "id": "filtering",
+            "title": "Filtering & MMR Diversity",
+            "status": "completed",
+            "latencyMs": 0,
+            "summary": (
+                f"{len(candidates)} → {len(diag['results'])} final selected "
+                f"(−{dropped_low} low-conf, −{dropped_dup} near-dupes, −{dropped_cap} per-doc cap"
+                + (f", MMR λ={smart.get('diversityLambda', 0.72)})" if smart.get("enableDiversity") else ", MMR off)")
+            ),
+        }
     )
 
     def _fmt(item: Dict[str, Any], rank: int) -> Dict[str, Any]:
@@ -1158,10 +1239,13 @@ async def admin_rerank_sandbox(
             "finalScore": round(float(item.get("final_score", item.get("similarity", 0.0))), 4),
         }
 
+    total_ms = int((time.time() - t_total_start) * 1000)
     return {
         "query": req.query,
         "enhancedQuery": search_query,
         "hybridEnabled": smart["enableHybridSearch"],
+        "totalLatencyMs": total_ms,
+        "stages": stages,
         "before": [_fmt(c, i) for i, c in enumerate(candidates, 1)],
         "after": [_fmt(c, i) for i, c in enumerate(diag["results"], 1)],
         "diagnostics": {

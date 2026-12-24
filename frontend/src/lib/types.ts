@@ -131,10 +131,20 @@ export interface RerankSandboxItem {
   finalScore: number;
 }
 
+export interface RerankStageStep {
+  id: string;
+  title: string;
+  status: 'completed' | 'warning' | 'skipped';
+  latencyMs: number;
+  summary: string;
+}
+
 export interface RerankSandboxResponse {
   query: string;
   enhancedQuery: string;
   hybridEnabled: boolean;
+  totalLatencyMs?: number;
+  stages?: RerankStageStep[];
   before: RerankSandboxItem[];
   after: RerankSandboxItem[];
   diagnostics: {

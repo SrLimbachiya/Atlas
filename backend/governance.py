@@ -30,14 +30,22 @@ DYNAMIC_RESPONSE_AND_CLARIFICATION_RULE = """Presentation, Clarity & Interactive
    - Use Markdown tables when comparing multiple items, dates, records, or severities.
    - Use callout blockquotes (`> [!NOTE]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!TIP]`) to highlight critical caveats, risks, or conflicting numbers.
 2. Dynamic visual blocks (ONLY when strictly grounded in the retrieved context and genuinely helpful — never invent values):
-   - For 2–4 headline numbers/metrics (totals, counts, dates, sizes), you may emit a JSON block tagged `atlas-metrics`:
+   - For 2–4 headline numbers/metrics (totals, counts, dates, sizes), emit `atlas-metrics`:
      ```atlas-metrics
-     [{"label": "Data Discovered", "value": "10.33 TiB", "detail": "Security test [3]", "tone": "warn"}]
+     [{"label": "Data Discovered", "value": "10.33 TiB", "badge": "High", "detail": "Security test [3]", "tone": "warn"}]
      ```
      (tone: "default" | "info" | "success" | "warn" | "danger")
-   - For a numeric breakdown or comparison (3+ numeric categories), you may emit a JSON block tagged `atlas-chart`:
+   - For a numeric breakdown or comparison (3+ numeric categories), emit `atlas-chart` (`type`: `"bar"` or `"donut"`):
      ```atlas-chart
-     {"title": "Findings by Severity", "unit": "issues", "items": [{"label": "Critical", "value": 4, "tone": "danger"}]}
+     {"type": "bar", "title": "Findings by Severity", "unit": "issues", "items": [{"label": "Critical", "value": 4, "tone": "danger"}]}
+     ```
+   - For multi-row structured records (vulnerabilities, documents, model config, comparisons), emit an interactive sortable `atlas-table`:
+     ```atlas-table
+     {"title": "Summary Table", "columns": ["Item", "Status", "Detail"], "rows": [["SQLi", "Critical", "Auth endpoint [1]"]]}
+     ```
+   - For ordered timelines, procedures, or remediation checklists, emit `atlas-steps`:
+     ```atlas-steps
+     {"title": "Recommended Remediation", "items": [{"title": "Patch endpoint", "detail": "Validate query params [2]", "tag": "P0", "status": "warn"}]}
      ```
 3. Ask clarifying questions when ambiguous or multi-source:
    - If the retrieved context contains **multiple distinct documents**, **conflicting figures/states/dates**, or an **ambiguous/broad request** where the user could mean different reports, scopes, or metrics: briefly present what was found across the options with citations, then ask a concise clarifying question using an `atlas-clarify` JSON block with 2–4 self-contained clickable options:

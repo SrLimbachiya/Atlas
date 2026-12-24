@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowRight, Eye, EyeOff, Loader2, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Loader2, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { AtlasConstellationBg } from '@/components/AtlasConstellationBg';
 import { AtlasLogo } from '@/components/AtlasLogo';
 import { DocsGuideButton } from '@/components/DocsGuideButton';
@@ -26,6 +26,7 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const needsSetup = status?.needsSetup ?? false;
   const superRole = status?.superAdminRole || 'sagar';
@@ -39,6 +40,7 @@ export function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username.trim() || !password) return;
+    setFormError(null);
 
     try {
       if (needsSetup) {
@@ -54,191 +56,186 @@ export function LoginPage() {
         toast.success('Signed in to Atlas');
       }
     } catch (err) {
-      toast.error(needsSetup ? 'Setup failed' : 'Sign in failed', {
-        description: err instanceof Error ? err.message : 'Unknown error',
-      });
+      const msg = err instanceof Error ? err.message : 'Unable to sign in';
+      setFormError(msg);
+      toast.error(needsSetup ? 'Setup failed' : 'Sign in failed', { description: msg });
     }
   };
 
   return (
-    <div className="relative flex min-h-[100dvh] w-full flex-col justify-between overflow-hidden bg-background text-foreground">
-      {/* Full-bleed Accent-Aware Cartographic Topographic Contours & Dust Canvas */}
+    <div className="relative flex min-h-[100dvh] w-full flex-col overflow-hidden bg-background text-foreground">
+      {/* Subtle, Accent-Aware Architectural Contour & Ambient Dust Canvas */}
       <AtlasConstellationBg />
 
-      {/* Quiet Editorial Top Bar */}
-      <header className="relative z-20 flex items-center justify-between px-5 py-4 sm:px-8 sm:py-5">
-        <div className="flex items-center gap-2.5">
-          <AtlasLogo size="sm" />
-          <span className="font-display text-sm font-semibold tracking-[0.14em] uppercase">
-            Atlas
-          </span>
-        </div>
+      {/* Quiet Top-Right Utility Controls */}
+      <div className="fixed top-4 right-4 sm:top-5 sm:right-6 z-30 flex items-center gap-1.5">
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          onClick={() => setTheme(isDark ? 'light' : 'dark')}
+          className="h-8 w-8 rounded-xl bg-card border-border/80 text-muted-foreground hover:text-foreground shadow-sm"
+          title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          aria-label="Toggle theme"
+        >
+          {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+        </Button>
+        <DocsGuideButton />
+        <PwaInstallButton />
+      </div>
 
-        <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            onClick={() => setTheme(isDark ? 'light' : 'dark')}
-            className="h-8 w-8 rounded-xl bg-card border-border text-muted-foreground hover:text-foreground"
-            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-            aria-label="Toggle theme"
-          >
-            {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </Button>
-          <DocsGuideButton />
-          <PwaInstallButton />
-        </div>
-      </header>
+      {/* Centered Solid Card */}
+      <main className="relative z-10 flex flex-1 flex-col items-center justify-center px-4 py-12">
+        <div className="w-full max-w-[392px] space-y-5 atlas-fade-up">
+          <div className="overflow-hidden rounded-2xl border border-border/85 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.05),0_20px_50px_-18px_rgba(0,0,0,0.18)] dark:shadow-[0_1px_0_rgba(255,255,255,0.04)_inset,0_24px_64px_-16px_rgba(0,0,0,0.72)]">
+            {/* Subtle hairline accent top accent */}
+            <div
+              className="h-[2.5px] w-full"
+              style={{
+                background:
+                  'linear-gradient(90deg, hsl(var(--primary) / 0.25), hsl(var(--primary)), hsl(var(--primary) / 0.25))',
+              }}
+            />
 
-      {/* Solid, Crisp Centered Login Card (100% opaque bg-card) */}
-      <main className="relative z-10 flex flex-1 items-center justify-center px-4 py-6">
-        <div className="w-full max-w-[404px] overflow-hidden rounded-2xl border border-border bg-card shadow-[0_24px_70px_-20px_rgba(0,0,0,0.28)] dark:shadow-[0_28px_80px_-16px_rgba(0,0,0,0.75)] atlas-fade-up">
-          {/* Crisp top accent bar */}
-          <div className="h-1 w-full bg-primary" />
-
-          <div className="p-7 sm:p-8 space-y-6">
-            {/* Header */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <AtlasLogo size="md" />
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-                  LOCAL VAULT
-                </span>
-              </div>
-              <div className="pt-2 space-y-1">
-                <h1 className="font-display text-2xl font-semibold tracking-[-0.025em] text-foreground">
-                  {needsSetup ? 'Initialize Atlas' : 'Sign in to Atlas'}
-                </h1>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {needsSetup
-                    ? 'Create your local Super Admin account to manage roles, spaces, and AI models.'
-                    : 'Private Multimodal Knowledge Base & Role-Isolated Workspace'}
-                </p>
-              </div>
-              {needsSetup && (
-                <div className="pt-1">
+            <div className="p-7 sm:p-9 space-y-6">
+              {/* Clean Centered Identity */}
+              <div className="flex flex-col items-center text-center space-y-3">
+                <div className="rounded-2xl border border-border/70 bg-background p-1.5 shadow-sm">
+                  <AtlasLogo size="lg" />
+                </div>
+                <div className="space-y-1">
+                  <h1 className="font-display text-[23px] font-semibold tracking-[-0.025em] text-foreground">
+                    {needsSetup ? 'Initialize Atlas' : 'Sign in to Atlas'}
+                  </h1>
+                  <p className="text-[13px] leading-relaxed text-muted-foreground">
+                    {needsSetup
+                      ? 'Create your Super Admin account to get started.'
+                      : 'Enter your credentials to access your workspace.'}
+                  </p>
+                </div>
+                {needsSetup && (
                   <Badge
                     variant="secondary"
-                    className="gap-1.5 text-xs bg-primary/12 text-primary border border-primary/20"
+                    className="gap-1.5 text-[11px] bg-primary/10 text-primary border border-primary/20 font-normal"
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />
                     Admin role: <span className="font-mono font-semibold">{superRole}</span>
                   </Badge>
-                </div>
-              )}
-            </div>
-
-            {isLoading ? (
-              <div className="flex justify-center py-8">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-              </div>
-            ) : (
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div className="space-y-1.5">
-                  <Label htmlFor="username" className="text-xs font-medium text-foreground">
-                    {needsSetup ? 'Admin Username' : 'Username or Email'}
-                  </Label>
-                  <Input
-                    id="username"
-                    autoComplete="username"
-                    placeholder={needsSetup ? 'sagar' : 'Enter username'}
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    className="h-10 rounded-xl bg-background border-border text-sm shadow-none focus-visible:ring-2 focus-visible:ring-primary/35 focus-visible:border-primary"
-                    required
-                  />
-                </div>
-
-                {needsSetup && (
-                  <>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="displayName" className="text-xs font-medium text-foreground">
-                        Display Name
-                      </Label>
-                      <Input
-                        id="displayName"
-                        placeholder="Sagar"
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        className="h-10 rounded-xl bg-background border-border text-sm shadow-none focus-visible:ring-2 focus-visible:ring-primary/35 focus-visible:border-primary"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="email" className="text-xs font-medium text-foreground">
-                        Email <span className="text-muted-foreground font-normal">(optional)</span>
-                      </Label>
-                      <Input
-                        id="email"
-                        type="email"
-                        placeholder="sagar@company.com"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        className="h-10 rounded-xl bg-background border-border text-sm shadow-none focus-visible:ring-2 focus-visible:ring-primary/35 focus-visible:border-primary"
-                      />
-                    </div>
-                  </>
                 )}
+              </div>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="password" className="text-xs font-medium text-foreground">
-                    Password
-                  </Label>
-                  <div className="relative">
+              {isLoading ? (
+                <div className="flex justify-center py-8">
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                </div>
+              ) : (
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="username" className="text-xs font-medium text-foreground/90">
+                      {needsSetup ? 'Admin username' : 'Username or email'}
+                    </Label>
                     <Input
-                      id="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete={needsSetup ? 'new-password' : 'current-password'}
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="h-10 rounded-xl bg-background border-border pr-10 text-sm shadow-none focus-visible:ring-2 focus-visible:ring-primary/35 focus-visible:border-primary"
+                      id="username"
+                      autoComplete="username"
+                      autoFocus
+                      placeholder={needsSetup ? 'sagar' : 'Enter your username'}
+                      value={username}
+                      onChange={(e) => {
+                        setUsername(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      className="h-10 rounded-xl bg-background border-border/90 text-sm shadow-none transition-colors hover:border-foreground/25 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
                       required
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted/70 transition-colors"
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      tabIndex={-1}
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
                   </div>
-                </div>
 
-                <Button
-                  type="submit"
-                  className="group mt-1 h-10 w-full rounded-xl text-sm font-semibold shadow-sm transition-all active:scale-[0.99]"
-                  disabled={isBusy}
-                >
-                  {isBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  <span>{needsSetup ? 'Create Admin Account' : 'Sign In'}</span>
-                  {!isBusy && (
-                    <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                  {needsSetup && (
+                    <>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="displayName" className="text-xs font-medium text-foreground/90">
+                          Display name
+                        </Label>
+                        <Input
+                          id="displayName"
+                          placeholder="Sagar"
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          className="h-10 rounded-xl bg-background border-border/90 text-sm shadow-none transition-colors hover:border-foreground/25 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="email" className="text-xs font-medium text-foreground/90">
+                          Email <span className="text-muted-foreground font-normal">(optional)</span>
+                        </Label>
+                        <Input
+                          id="email"
+                          type="email"
+                          placeholder="sagar@company.com"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          className="h-10 rounded-xl bg-background border-border/90 text-sm shadow-none transition-colors hover:border-foreground/25 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
+                        />
+                      </div>
+                    </>
                   )}
-                </Button>
-              </form>
-            )}
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="password" className="text-xs font-medium text-foreground/90">
+                      Password
+                    </Label>
+                    <div className="relative">
+                      <Input
+                        id="password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                        placeholder="Enter your password"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          if (formError) setFormError(null);
+                        }}
+                        className="h-10 rounded-xl bg-background border-border/90 pr-10 text-sm shadow-none transition-colors hover:border-foreground/25 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20"
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted-foreground hover:text-foreground transition-colors"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        tabIndex={-1}
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {formError && (
+                    <div className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span>{formError}</span>
+                    </div>
+                  )}
+
+                  <Button
+                    type="submit"
+                    className="mt-1 h-10 w-full rounded-xl text-sm font-medium shadow-sm transition-all hover:brightness-105 active:scale-[0.99]"
+                    disabled={isBusy}
+                  >
+                    {isBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    {needsSetup ? 'Create Admin Account' : 'Continue'}
+                  </Button>
+                </form>
+              )}
+            </div>
           </div>
 
-          {/* Crisp grounded card footer */}
-          <div className="flex items-center justify-between border-t border-border/70 bg-muted/30 px-7 sm:px-8 py-3 text-[11px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <Lock className="h-3 w-3 text-primary/80" />
-              <span>100% local · Space-isolated RBAC</span>
-            </span>
-            <span className="font-mono text-[10px] opacity-75">v2</span>
-          </div>
+          {/* Quiet trust caption floating beneath the card */}
+          <p className="flex items-center justify-center gap-1.5 text-[11.5px] text-muted-foreground/75">
+            <Lock className="h-3 w-3 opacity-75" />
+            <span>Private local workspace · Role-isolated knowledge spaces</span>
+          </p>
         </div>
       </main>
-
-      {/* Quiet bottom coordinate bar */}
-      <footer className="relative z-10 flex items-center justify-between px-5 py-3 sm:px-8 text-[10.5px] font-mono text-muted-foreground/60">
-        <span>IN-FOLDER SOVEREIGNTY</span>
-        <span className="hidden sm:inline">HYBRID VECTOR · KNOWLEDGE GRAPH · OMNI-PARSE</span>
-      </footer>
     </div>
   );
 }

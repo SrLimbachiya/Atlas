@@ -24,8 +24,10 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  UserRound,
   Wand2,
 } from 'lucide-react';
+import { AboutDeveloperTab, AboutFullPageCanvas } from '@/components/AboutDeveloperTab';
 import { AppearanceStudio } from '@/components/AppearanceStudio';
 import { BackgroundJobsChip } from '@/components/BackgroundJobsChip';
 import { DocsGuideButton } from '@/components/DocsGuideButton';
@@ -364,6 +366,9 @@ export function SettingsPage() {
   const [sandboxQuery, setSandboxQuery] = useState('');
   const [sandboxSpaceId, setSandboxSpaceId] = useState('all');
   const [sandboxResult, setSandboxResult] = useState<RerankSandboxResponse | null>(null);
+  const [rerankActiveStep, setRerankActiveStep] = useState<number>(-1);
+  const [rerankElapsedMs, setRerankElapsedMs] = useState<number>(0);
+  const [activeSettingsTab, setActiveSettingsTab] = useState<string>(isAdmin ? 'router' : 'appearance');
   const [govDraft, setGovDraft] = useState<GovernanceSettings | null>(null);
 
   // Single-Provider Quick Setup state
@@ -687,13 +692,29 @@ export function SettingsPage() {
     }
   };
 
-  const handleRunSandbox = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = sandboxQuery.trim();
-    if (!q) {
-      toast.error('Enter a test query to inspect retrieval & reranking');
-      return;
+  const runManualRerank = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? sandboxQuery).trim() || 'Summarize the key findings, numbers, and important details';
+    if (!sandboxQuery.trim() && !overrideQuery) {
+      setSandboxQuery(q);
+    } else if (overrideQuery) {
+      setSandboxQuery(overrideQuery);
     }
+
+    const t0 = Date.now();
+    setRerankActiveStep(0);
+    setRerankElapsedMs(0);
+
+    // Advance live visual stepper while the multi-stage backend pipeline executes
+    const stageTimer = window.setInterval(() => {
+      const elapsed = Date.now() - t0;
+      setRerankElapsedMs(elapsed);
+      if (elapsed < 180) setRerankActiveStep(0);
+      else if (elapsed < 480) setRerankActiveStep(1);
+      else if (elapsed < 900) setRerankActiveStep(2);
+      else if (elapsed < 2200) setRerankActiveStep(3);
+      else setRerankActiveStep(4);
+    }, 80);
+
     try {
       const res = await rerankSandbox.mutateAsync({
         query: q,
@@ -702,17 +723,29 @@ export function SettingsPage() {
         rerankTopK: smartDraft.rerankTopK,
       });
       setSandboxResult(res);
+      toast.success('Manual re-rank complete', {
+        description: `${res.before.length} candidates → ${res.after.length} ranked in ${res.totalLatencyMs ?? res.diagnostics.latencyMs ?? 0}ms`,
+      });
     } catch (err) {
-      toast.error('Rerank inspection failed', {
+      toast.error('Manual re-rank failed', {
         description: err instanceof Error ? err.message : 'Unknown error',
       });
+    } finally {
+      window.clearInterval(stageTimer);
+      setRerankActiveStep(-1);
     }
+  };
+
+  const handleRunSandbox = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runManualRerank();
   };
 
   if (!isAdmin) {
     return (
-      <div className="flex h-full flex-col overflow-hidden bg-background">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 sm:px-6 bg-background/80 backdrop-blur-md">
+      <div className="relative flex h-full flex-col overflow-hidden bg-background">
+        {activeSettingsTab === 'about' && <AboutFullPageCanvas />}
+        <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 sm:px-6 bg-background/80 backdrop-blur-md">
           <div className="min-w-0">
             <h1 className="text-base font-semibold tracking-tight truncate">Appearance &amp; Personalization</h1>
             <p className="text-xs text-muted-foreground truncate">
@@ -725,9 +758,26 @@ export function SettingsPage() {
             <PwaInstallButton />
           </div>
         </header>
-        <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+        <div className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-6 py-4">
           <div className="mx-auto max-w-4xl">
-            <AppearanceStudio />
+            <Tabs value={activeSettingsTab === 'about' ? 'about' : 'appearance'} onValueChange={setActiveSettingsTab} className="space-y-4">
+              <TabsList className="grid w-full max-w-sm grid-cols-2">
+                <TabsTrigger value="appearance" className="gap-1.5 text-xs">
+                  <Palette className="h-3.5 w-3.5" />
+                  Appearance
+                </TabsTrigger>
+                <TabsTrigger value="about" className="gap-1.5 text-xs">
+                  <UserRound className="h-3.5 w-3.5" />
+                  About Developer
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="appearance">
+                <AppearanceStudio />
+              </TabsContent>
+              <TabsContent value="about">
+                <AboutDeveloperTab />
+              </TabsContent>
+            </Tabs>
           </div>
         </div>
       </div>
@@ -735,8 +785,9 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-background">
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 sm:px-6 bg-background/80 backdrop-blur-md">
+    <div className="relative flex h-full flex-col overflow-hidden bg-background">
+      {activeSettingsTab === 'about' && <AboutFullPageCanvas />}
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 sm:px-6 bg-background/80 backdrop-blur-md">
         <div className="min-w-0">
           <h1 className="text-base font-semibold tracking-tight truncate">Settings & Multi-Model Router</h1>
           <p className="text-xs text-muted-foreground truncate">
@@ -750,16 +801,17 @@ export function SettingsPage() {
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4">
+      <div className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-6 py-4">
         <div className="mx-auto max-w-4xl">
-          <Tabs defaultValue="router" className="space-y-4">
+          <Tabs value={activeSettingsTab} onValueChange={setActiveSettingsTab} className="space-y-4">
             <div className="overflow-x-auto pb-1">
-              <TabsList className="inline-flex w-auto sm:grid sm:w-full sm:grid-cols-5">
+              <TabsList className="inline-flex w-auto sm:grid sm:w-full sm:grid-cols-6">
                 <TabsTrigger value="router" className="gap-1.5 text-xs"><Cpu className="h-3.5 w-3.5" />Model Router</TabsTrigger>
                 <TabsTrigger value="smart" className="gap-1.5 text-xs"><Sparkles className="h-3.5 w-3.5" />Smart Retrieval</TabsTrigger>
                 <TabsTrigger value="governance" className="gap-1.5 text-xs"><ShieldCheck className="h-3.5 w-3.5" />Guardrails</TabsTrigger>
                 <TabsTrigger value="multimodal" className="gap-1.5 text-xs"><Layers className="h-3.5 w-3.5" />Multimodal</TabsTrigger>
                 <TabsTrigger value="appearance" className="gap-1.5 text-xs"><Palette className="h-3.5 w-3.5" />Appearance</TabsTrigger>
+                <TabsTrigger value="about" className="gap-1.5 text-xs"><UserRound className="h-3.5 w-3.5" />About</TabsTrigger>
               </TabsList>
             </div>
 
@@ -1806,23 +1858,41 @@ export function SettingsPage() {
                 </CardContent>
               </Card>
 
-              {/* ── LIVE RERANK INSPECTOR / SANDBOX ─────────────────── */}
-              <Card>
+              {/* ── MANUAL RE-RANK & LIVE PROCESS VISUALIZER ────────── */}
+              <Card className="border-primary/20">
                 <CardHeader>
-                  <CardTitle className="text-sm flex items-center gap-2">
-                    <FlaskConical className="h-4 w-4 text-primary" />
-                    Live Rerank Inspector (Before vs. After)
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Test any query against your RBAC-accessible spaces to inspect Dense, BM25, calibrated Rerank, MMR diversity & filtering
-                  </CardDescription>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-sm flex items-center gap-2">
+                        <FlaskConical className="h-4 w-4 text-primary" />
+                        Manual Re-Rank &amp; Live Pipeline Process
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        Manually execute the full 5-stage retrieval &amp; re-ranking pipeline against your authorized spaces and inspect every stage in real time
+                      </CardDescription>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-8 text-xs gap-1.5 shrink-0"
+                      disabled={rerankSandbox.isPending}
+                      onClick={() => runManualRerank()}
+                    >
+                      {rerankSandbox.isPending ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" />
+                      )}
+                      {rerankSandbox.isPending ? 'Re-Ranking...' : 'Run Manual Re-Rank'}
+                    </Button>
+                  </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <form onSubmit={handleRunSandbox} className="flex flex-col sm:flex-row gap-2">
                     <Input
                       value={sandboxQuery}
                       onChange={(e) => setSandboxQuery(e.target.value)}
-                      placeholder="e.g., December 2026 salary breakdown for EMP-9942..."
+                      placeholder="Enter any query (or click Run Manual Re-Rank for a quick diagnostic test)..."
                       className="flex-1 h-9 text-xs"
                     />
                     <Select value={sandboxSpaceId} onValueChange={setSandboxSpaceId}>
@@ -1840,52 +1910,197 @@ export function SettingsPage() {
                           ))}
                       </SelectContent>
                     </Select>
-                    <Button type="submit" size="sm" className="h-9 text-xs shrink-0" disabled={rerankSandbox.isPending}>
+                    <Button type="submit" size="sm" variant="secondary" className="h-9 text-xs shrink-0 gap-1.5" disabled={rerankSandbox.isPending}>
                       {rerankSandbox.isPending ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <Search className="mr-1.5 h-3.5 w-3.5" />
+                        <Search className="h-3.5 w-3.5" />
                       )}
-                      Inspect Ranking
+                      Manual Re-Rank
                     </Button>
                   </form>
 
-                  {sandboxResult && (
-                    <div className="space-y-4">
-                      {/* Diagnostics Summary */}
-                      <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 p-2.5 text-xs">
-                        <Badge variant="secondary" className="font-mono text-[11px]">
-                          {sandboxResult.diagnostics.provider || 'none'} / {sandboxResult.diagnostics.model || 'n/a'}
-                        </Badge>
-                        {typeof sandboxResult.diagnostics.latencyMs === 'number' && (
-                          <Badge variant="outline" className="font-mono text-[11px]">
-                            {sandboxResult.diagnostics.latencyMs} ms
-                          </Badge>
-                        )}
-                        <Badge variant="outline" className="text-[11px]">
-                          {sandboxResult.hybridEnabled ? 'Hybrid Vector + BM25' : 'Vector Only'}
-                        </Badge>
-                        {sandboxResult.diagnostics.fallbackUsed && (
-                          <Badge variant="destructive" className="gap-1 text-[11px]">
-                            <AlertTriangle className="h-3 w-3" />
-                            Fallback Used
-                          </Badge>
-                        )}
-                        {sandboxResult.diagnostics.filterStats && (
-                          <div className="flex flex-wrap gap-1.5 sm:ml-auto text-[11px] text-muted-foreground">
-                            <span>Candidates: <strong>{sandboxResult.diagnostics.filterStats.inputCandidates ?? 0}</strong></span>
-                            <span>•</span>
-                            <span>Low-conf dropped: <strong>{sandboxResult.diagnostics.filterStats.filteredLowConfidence ?? 0}</strong></span>
-                            <span>•</span>
-                            <span>Dupes dropped: <strong>{sandboxResult.diagnostics.filterStats.filteredDuplicates ?? 0}</strong></span>
-                            <span>•</span>
-                            <span>Per-doc capped: <strong>{sandboxResult.diagnostics.filterStats.filteredPerDocCap ?? 0}</strong></span>
-                          </div>
-                        )}
+                  {/* Quick 1-click test query chips */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-muted-foreground">Quick test:</span>
+                    {[
+                      'Summarize key findings and takeaways',
+                      'Exact numbers, sizes, and dates',
+                      'Security risks and vulnerabilities',
+                    ].map((presetQ) => (
+                      <button
+                        key={presetQ}
+                        type="button"
+                        disabled={rerankSandbox.isPending}
+                        onClick={() => runManualRerank(presetQ)}
+                        className="rounded-full border border-border/70 bg-muted/35 hover:bg-muted hover:border-primary/40 px-2.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                      >
+                        {presetQ}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* LIVE RUNNING PROCESS STEPPER */}
+                  {rerankSandbox.isPending && (
+                    <div className="rounded-xl border border-primary/30 bg-primary/[0.04] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-2 font-semibold text-foreground">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                          Executing Manual Re-Rank Pipeline...
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {(rerankElapsedMs / 1000).toFixed(1)}s
+                        </span>
                       </div>
+                      <Progress value={Math.min(92, (rerankActiveStep + 1) * 19)} className="h-1.5" />
+                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                        {[
+                          '1. Query Prep',
+                          '2. Vectorize Query',
+                          '3. Hybrid Search',
+                          '4. Neural Re-Rank',
+                          '5. Filter & MMR',
+                        ].map((label, idx) => {
+                          const isDone = idx < rerankActiveStep;
+                          const isCur = idx === rerankActiveStep;
+                          return (
+                            <div
+                              key={label}
+                              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] transition-all ${
+                                isCur
+                                  ? 'border-primary bg-primary/10 text-primary font-medium'
+                                  : isDone
+                                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                    : 'border-border/60 bg-background/50 text-muted-foreground'
+                              }`}
+                            >
+                              {isDone ? (
+                                <CheckCircle2 className="h-3 w-3 shrink-0" />
+                              ) : isCur ? (
+                                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                              ) : (
+                                <span className="h-2 w-2 rounded-full bg-muted-foreground/30 shrink-0" />
+                              )}
+                              <span className="truncate">{label}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {sandboxResult && !rerankSandbox.isPending && (
+                    <div className="space-y-4">
+                      {/* Verified 5-Stage Execution Timeline */}
+                      {sandboxResult.stages && sandboxResult.stages.length > 0 && (
+                        <div className="rounded-xl border border-border/80 bg-muted/20 p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                              Re-Ranking Process Breakdown
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge variant="secondary" className="font-mono text-[10.5px]">
+                                {sandboxResult.diagnostics.provider || 'none'} / {sandboxResult.diagnostics.model || 'n/a'}
+                              </Badge>
+                              <Badge variant="outline" className="font-mono text-[10.5px]">
+                                Total {sandboxResult.totalLatencyMs ?? sandboxResult.diagnostics.latencyMs ?? 0} ms
+                              </Badge>
+                              {sandboxResult.diagnostics.fallbackUsed && (
+                                <Badge variant="destructive" className="gap-1 text-[10.5px]">
+                                  <AlertTriangle className="h-3 w-3" />
+                                  Fallback Used
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+
+                          <ol className="space-y-1.5">
+                            {sandboxResult.stages.map((st, idx) => (
+                              <li
+                                key={st.id}
+                                className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-start gap-2.5 min-w-0">
+                                  <span
+                                    className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-mono font-semibold ${
+                                      st.status === 'completed'
+                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                        : st.status === 'warning'
+                                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                          : 'bg-muted text-muted-foreground'
+                                    }`}
+                                  >
+                                    {idx + 1}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-medium text-foreground">{st.title}</span>
+                                      <Badge
+                                        variant="outline"
+                                        className={`h-4 px-1.5 text-[9.5px] uppercase ${
+                                          st.status === 'completed'
+                                            ? 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                                            : st.status === 'warning'
+                                              ? 'border-amber-500/35 text-amber-600 dark:text-amber-400'
+                                              : 'text-muted-foreground'
+                                        }`}
+                                      >
+                                        {st.status}
+                                      </Badge>
+                                    </div>
+                                    <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                                      {st.summary}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span className="font-mono text-[11px] tabular-nums text-muted-foreground shrink-0">
+                                  {st.latencyMs} ms
+                                </span>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                      )}
+
+                      {/* Candidate Funnel Summary */}
+                      {sandboxResult.diagnostics.filterStats && (
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                          <div className="rounded-xl border bg-card px-3 py-2">
+                            <div className="text-[10.5px] text-muted-foreground">Retrieved</div>
+                            <div className="font-mono text-base font-semibold tabular-nums">
+                              {sandboxResult.diagnostics.filterStats.inputCandidates ?? sandboxResult.before.length}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border bg-card px-3 py-2">
+                            <div className="text-[10.5px] text-muted-foreground">Low-Conf Dropped</div>
+                            <div className="font-mono text-base font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                              −{sandboxResult.diagnostics.filterStats.filteredLowConfidence ?? 0}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border bg-card px-3 py-2">
+                            <div className="text-[10.5px] text-muted-foreground">Near-Dupes Dropped</div>
+                            <div className="font-mono text-base font-semibold tabular-nums text-muted-foreground">
+                              −{sandboxResult.diagnostics.filterStats.filteredDuplicates ?? 0}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border bg-card px-3 py-2">
+                            <div className="text-[10.5px] text-muted-foreground">Per-Doc Capped</div>
+                            <div className="font-mono text-base font-semibold tabular-nums text-muted-foreground">
+                              −{sandboxResult.diagnostics.filterStats.filteredPerDocCap ?? 0}
+                            </div>
+                          </div>
+                          <div className="rounded-xl border border-primary/30 bg-primary/[0.06] px-3 py-2 col-span-2 sm:col-span-1">
+                            <div className="text-[10.5px] text-primary">Final Ranked</div>
+                            <div className="font-mono text-base font-semibold tabular-nums text-primary">
+                              {sandboxResult.after.length}
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
                       {sandboxResult.enhancedQuery && sandboxResult.enhancedQuery !== sandboxResult.query && (
-                        <div className="rounded-md border bg-card px-3 py-2 text-xs">
+                        <div className="rounded-lg border bg-card px-3 py-2 text-xs">
                           <span className="font-medium text-muted-foreground">Enhanced Query: </span>
                           <span>{sandboxResult.enhancedQuery}</span>
                         </div>
@@ -1904,7 +2119,7 @@ export function SettingsPage() {
                             </div>
                             <div className="space-y-2">
                               {sandboxResult.before.map((item) => (
-                                <div key={`b-${item.rank}-${item.id}`} className="rounded-lg border bg-card p-2.5 space-y-1.5 text-xs">
+                                <div key={`b-${item.rank}-${item.id}`} className="rounded-xl border bg-card p-2.5 space-y-1.5 text-xs">
                                   <div className="flex items-center gap-1.5">
                                     <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0">
                                       #{item.rank}
@@ -1928,16 +2143,17 @@ export function SettingsPage() {
                           {/* AFTER COLUMN */}
                           <div className="space-y-2">
                             <div className="flex items-center justify-between text-xs font-medium text-foreground px-1">
-                              <span>After Intelligent Rerank & MMR ({sandboxResult.after.length} selected)</span>
+                              <span>After Intelligent Rerank &amp; MMR ({sandboxResult.after.length} selected)</span>
                             </div>
                             <div className="space-y-2">
                               {sandboxResult.after.map((item) => {
                                 const beforeMatch = sandboxResult.before.find((b) => b.id && b.id === item.id);
                                 const delta = beforeMatch ? beforeMatch.rank - item.rank : 0;
+                                const finalPct = Math.max(4, Math.min(100, Math.round(item.finalScore * 100)));
                                 return (
                                   <div
                                     key={`a-${item.rank}-${item.id}`}
-                                    className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 space-y-1.5 text-xs"
+                                    className="rounded-xl border border-primary/30 bg-primary/[0.045] p-2.5 space-y-1.5 text-xs"
                                   >
                                     <div className="flex items-center gap-1.5">
                                       <Badge className="font-mono text-[10px] px-1.5 py-0">
@@ -1961,9 +2177,15 @@ export function SettingsPage() {
                                       </Badge>
                                     </div>
                                     <p className="text-[11px] text-muted-foreground line-clamp-2">{item.content}</p>
+                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/70">
+                                      <div
+                                        className="h-full rounded-full bg-primary transition-all duration-500"
+                                        style={{ width: `${finalPct}%` }}
+                                      />
+                                    </div>
                                     <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
                                       <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                                        Final {Math.round(item.finalScore * 100)}%
+                                        Final {finalPct}%
                                       </Badge>
                                       <span className="text-muted-foreground">Rerank {Math.round(item.rerankScore * 100)}%</span>
                                       <span className="text-muted-foreground">• Vec {Math.round(item.similarity * 100)}%</span>
@@ -2253,6 +2475,11 @@ export function SettingsPage() {
                   </Button>
                 </CardContent>
               </Card>
+            </TabsContent>
+
+            {/* ── TAB 6: ABOUT DEVELOPER & COMMUNITY SUPPORT ─────────── */}
+            <TabsContent value="about" className="space-y-4">
+              <AboutDeveloperTab />
             </TabsContent>
           </Tabs>
         </div>

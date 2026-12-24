@@ -411,6 +411,11 @@ function DesktopSidebar() {
   );
 }
 
+function RouteAwareToaster() {
+  const location = useLocation();
+  return <Toaster pathname={location.pathname} />;
+}
+
 function AnimatedRoutes({ isAdmin }: { isAdmin: boolean }) {
   const location = useLocation();
   return (
@@ -496,7 +501,7 @@ export function App() {
       <PwaInstallProvider>
         <LoginPage />
         <PwaInstallOverlay />
-        <Toaster position="top-center" richColors closeButton />
+        <Toaster pathname="/login" />
       </PwaInstallProvider>
     );
   }
@@ -511,7 +516,7 @@ export function App() {
           </main>
           <MobileBottomNav />
           <PwaInstallOverlay />
-          <Toaster position="top-center" richColors closeButton />
+          <RouteAwareToaster />
         </div>
       </BrowserRouter>
     </PwaInstallProvider>

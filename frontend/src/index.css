@@ -669,3 +669,341 @@
 .atlas-prose a {
   @apply text-primary underline underline-offset-4 hover:opacity-80;
 }
+
+/* ── ATLAS REFINED TOAST NOTIFICATIONS ───────────────────────────────── */
+@keyframes atlas-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.atlas-toaster [data-sonner-toast].atlas-toast {
+  background: hsl(var(--card)) !important;
+  color: hsl(var(--card-foreground)) !important;
+  border: 1px solid hsl(var(--border) / 0.85) !important;
+  border-radius: 16px !important;
+  padding: 13px 38px 14px 14px !important;
+  gap: 11px !important;
+  align-items: flex-start !important;
+  max-width: min(372px, calc(100vw - 24px)) !important;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.7) inset,
+    0 4px 12px -2px rgba(15, 23, 42, 0.06),
+    0 18px 42px -12px rgba(15, 23, 42, 0.16) !important;
+  font-family: var(--font-sans) !important;
+  position: relative;
+  overflow: hidden;
+  --atlas-toast-accent: hsl(var(--primary));
+}
+
+.dark .atlas-toaster [data-sonner-toast].atlas-toast {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 8px 20px -4px rgba(0, 0, 0, 0.45),
+    0 22px 48px -12px rgba(0, 0, 0, 0.72) !important;
+}
+
+.atlas-toaster [data-sonner-toast][data-type="success"].atlas-toast {
+  --atlas-toast-accent: hsl(152 69% 42%);
+  border-color: hsl(152 69% 42% / 0.28) !important;
+}
+.atlas-toaster [data-sonner-toast][data-type="error"].atlas-toast {
+  --atlas-toast-accent: hsl(350 78% 55%);
+  border-color: hsl(350 78% 55% / 0.3) !important;
+}
+.atlas-toaster [data-sonner-toast][data-type="warning"].atlas-toast {
+  --atlas-toast-accent: hsl(38 92% 50%);
+  border-color: hsl(38 92% 50% / 0.32) !important;
+}
+
+/* Soft radial top-left atmospheric glow behind the icon well */
+.atlas-toaster [data-sonner-toast].atlas-toast::before {
+  content: "";
+  position: absolute;
+  top: -28px;
+  left: -24px;
+  width: 110px;
+  height: 110px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--atlas-toast-accent) 18%, transparent), transparent 70%);
+  pointer-events: none;
+}
+
+/* Delicate animated countdown hairline at the bottom edge (pauses on hover) */
+.atlas-toaster [data-sonner-toast].atlas-toast::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--atlas-toast-accent), color-mix(in srgb, var(--atlas-toast-accent) 35%, transparent));
+  opacity: 0.65;
+  transform-origin: left center;
+  animation: atlas-toast-countdown 3.8s linear forwards;
+  pointer-events: none;
+}
+
+.atlas-toaster [data-sonner-toast].atlas-toast:hover::after {
+  animation-play-state: paused;
+}
+
+.atlas-toaster [data-sonner-toast][data-type="loading"].atlas-toast::after {
+  animation: none;
+  opacity: 0.25;
+}
+
+.atlas-toaster [data-icon] {
+  margin: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
+}
+
+.atlas-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.atlas-toast-icon-success {
+  background: hsl(152 69% 42% / 0.12);
+  border-color: hsl(152 69% 42% / 0.22);
+  color: hsl(152 69% 36%);
+}
+.dark .atlas-toast-icon-success {
+  color: hsl(152 72% 58%);
+}
+.atlas-toast-icon-error {
+  background: hsl(350 78% 55% / 0.12);
+  border-color: hsl(350 78% 55% / 0.24);
+  color: hsl(350 78% 50%);
+}
+.dark .atlas-toast-icon-error {
+  color: hsl(350 85% 68%);
+}
+.atlas-toast-icon-warning {
+  background: hsl(38 92% 50% / 0.13);
+  border-color: hsl(38 92% 50% / 0.25);
+  color: hsl(32 90% 40%);
+}
+.dark .atlas-toast-icon-warning {
+  color: hsl(42 95% 62%);
+}
+.atlas-toast-icon-info {
+  background: hsl(var(--primary) / 0.12);
+  border-color: hsl(var(--primary) / 0.22);
+  color: hsl(var(--primary));
+}
+
+.atlas-toast-title {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+  line-height: 1.35 !important;
+  color: hsl(var(--foreground)) !important;
+}
+
+.atlas-toast-description {
+  font-size: 12px !important;
+  line-height: 1.45 !important;
+  color: hsl(var(--muted-foreground)) !important;
+  margin-top: 2px !important;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Neatly tucked inline close button */
+.atlas-toaster [data-close-button].atlas-toast-close {
+  position: absolute !important;
+  top: 11px !important;
+  right: 11px !important;
+  left: auto !important;
+  transform: none !important;
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 7px !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: hsl(var(--muted-foreground) / 0.65) !important;
+  transition: background-color 140ms ease, color 140ms ease !important;
+}
+
+.atlas-toaster [data-close-button].atlas-toast-close:hover {
+  background: hsl(var(--muted)) !important;
+  color: hsl(var(--foreground)) !important;
+}
+
+.atlas-toast-action {
+  background: hsl(var(--primary)) !important;
+  color: hsl(var(--primary-foreground)) !important;
+  border-radius: 8px !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+}
+
+.atlas-toast-cancel {
+  background: hsl(var(--muted)) !important;
+  color: hsl(var(--muted-foreground)) !important;
+  border-radius: 8px !important;
+  font-size: 11.5px !important;
+}
+
+/* ── CHAT BUBBLE STYLES (Appearance Studio) ──────────────────────────── */
+[data-bubble-style="tinted"] .atlas-user-bubble {
+  background-color: hsl(var(--primary) / 0.14) !important;
+  color: hsl(var(--foreground)) !important;
+  border: 1px solid hsl(var(--primary) / 0.3) !important;
+  box-shadow: none !important;
+}
+[data-bubble-style="tinted"] .atlas-user-bubble::selection,
+[data-bubble-style="tinted"] .atlas-user-bubble *::selection {
+  background-color: color-mix(in srgb, hsl(var(--primary)) 42%, #000000);
+  color: #ffffff;
+}
+
+[data-bubble-style="minimal"] .atlas-user-bubble {
+  background-color: hsl(var(--muted)) !important;
+  color: hsl(var(--foreground)) !important;
+  border: 1px solid hsl(var(--border) / 0.8) !important;
+  box-shadow: none !important;
+}
+[data-bubble-style="minimal"] .atlas-assistant-bubble {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  padding-left: 0.25rem !important;
+  padding-right: 0.25rem !important;
+}
+
+[data-bubble-style="outlined"] .atlas-user-bubble {
+  background-color: hsl(var(--card)) !important;
+  color: hsl(var(--foreground)) !important;
+  border: 1px solid hsl(var(--primary) / 0.45) !important;
+  border-right: 3px solid hsl(var(--primary)) !important;
+  box-shadow: none !important;
+}
+[data-bubble-style="outlined"] .atlas-assistant-bubble {
+  background-color: hsl(var(--card) / 0.7) !important;
+  border-left: 2px solid hsl(var(--border)) !important;
+  box-shadow: none !important;
+}
+
+/* ── CHAT CANVAS BACKDROPS (Appearance Studio) ───────────────────────── */
+[data-chat-backdrop="dots"] .atlas-chat-canvas {
+  background-image: radial-gradient(hsl(var(--foreground) / 0.065) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
+[data-chat-backdrop="contours"] .atlas-chat-canvas {
+  background-image:
+    repeating-radial-gradient(
+      circle at 82% 18%,
+      transparent 0,
+      transparent 44px,
+      hsl(var(--primary) / 0.045) 45px,
+      transparent 46px
+    );
+}
+
+[data-chat-backdrop="aurora"] .atlas-chat-canvas {
+  background-image:
+    radial-gradient(620px 280px at 50% 0%, hsl(var(--primary) / 0.095), transparent 72%),
+    radial-gradient(460px 260px at 88% 92%, hsl(var(--primary) / 0.055), transparent 70%);
+}
+
+/* ── CARD SURFACE FINISH (Appearance Studio) ─────────────────────────── */
+[data-card-style="elevated"] .bg-card.border {
+  border-color: hsl(var(--border) / 0.55);
+  box-shadow:
+    0 2px 6px -1px rgba(15, 23, 42, 0.05),
+    0 10px 24px -10px rgba(15, 23, 42, 0.1);
+}
+.dark[data-card-style="elevated"] .bg-card.border {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 14px 32px -12px rgba(0, 0, 0, 0.55);
+}
+
+[data-card-style="flat"] .bg-card.border {
+  border-color: transparent;
+  background-color: hsl(var(--muted) / 0.52);
+  box-shadow: none;
+}
+
+/* ── HIGH CONTRAST ACCESSIBILITY MODE ────────────────────────────────── */
+[data-contrast="high"] {
+  --border: 220 22% 72%;
+  --muted-foreground: 220 18% 30%;
+}
+.dark[data-contrast="high"] {
+  --border: 220 26% 32%;
+  --muted-foreground: 216 24% 78%;
+}
+
+/* ── ABOUT DEVELOPER SIGNATURE MOTION ────────────────────────────────── */
+@keyframes atlas-orbit-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes atlas-float-gentle {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes atlas-shimmer-line {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.atlas-orbit-slow {
+  animation: atlas-orbit-slow 56s linear infinite;
+}
+
+.atlas-float-gentle {
+  animation: atlas-float-gentle 5.5s ease-in-out infinite;
+}
+
+.atlas-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    hsl(var(--primary) / 0.12) 0%,
+    hsl(var(--primary) / 0.85) 50%,
+    hsl(var(--primary) / 0.12) 100%
+  );
+  background-size: 200% 100%;
+  animation: atlas-shimmer-line 6s ease-in-out infinite;
+}
+
+[data-motion="reduced"] .atlas-orbit-slow,
+[data-motion="reduced"] .atlas-float-gentle,
+[data-motion="reduced"] .atlas-shimmer-bar {
+  animation: none !important;
+}

@@ -633,10 +633,10 @@ function MessageItem({
       >
         <div
           className={cn(
-            'rounded-2xl px-4 py-3 text-sm',
+            'rounded-2xl px-4 py-3 text-sm transition-colors',
             isUser
               ? 'atlas-user-bubble bg-primary text-primary-foreground shadow-sm rounded-tr-md'
-              : 'bg-card text-foreground border border-border/75 shadow-sm rounded-tl-md'
+              : 'atlas-assistant-bubble bg-card text-foreground border border-border/75 shadow-sm rounded-tl-md'
           )}
         >
           {isUser ? (
@@ -1749,7 +1749,7 @@ export function ChatPage() {
   const isEmptyState = messages.length === 0;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-background">
+    <div className="flex h-full flex-col overflow-hidden bg-background atlas-chat-canvas">
       {/* Quiet, Uncluttered Top Bar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 sm:px-6 bg-background/80 backdrop-blur-md">
         <div className="flex items-center gap-2 min-w-0">

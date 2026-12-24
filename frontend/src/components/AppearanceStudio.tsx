@@ -1,16 +1,22 @@
 /** Atlas Personalization Studio — Live Themes, Accents, Surfaces, Typography, Navigation, Tabs & Effects */
 
+import { useState } from 'react';
 import {
+  Bell,
   Check,
+  Download,
   Layout,
+  MessageSquare,
   Monitor,
   Moon,
   Palette,
   PanelLeft,
+  Pipette,
   RotateCcw,
   Sparkles,
   Sun,
   Type,
+  Upload,
   Wand2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -24,6 +30,9 @@ import {
   CURATED_THEME_PRESETS,
   FONT_PRESET_OPTIONS,
   SURFACE_OPTIONS,
+  type BubbleStyleId,
+  type CardStyleId,
+  type ChatBackdropId,
   type ChatWidthId,
   type DensityId,
   type FontSizeId,
@@ -31,6 +40,7 @@ import {
   type RadiusId,
   type SidebarStyleId,
   type TabStyleId,
+  type ToastPositionId,
 } from '@/lib/appearance';
 import type { Theme } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -38,12 +48,45 @@ import { useUIStore } from '@/stores';
 
 export function AppearanceStudio() {
   const { theme, setTheme, appearance, updateAppearance, applyThemePreset, resetAppearance } = useUIStore();
+  const [hexDraft, setHexDraft] = useState(appearance.customAccentHex || '#2563EB');
 
   const isDarkPreview =
     theme === 'dark' ||
     (theme === 'system' &&
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+  const handleExportTheme = async () => {
+    const payload = JSON.stringify({ theme, appearance }, null, 2);
+    try {
+      await navigator.clipboard.writeText(payload);
+      toast.success('Theme JSON copied to clipboard', {
+        description: 'Share or save this snippet to restore your exact look anytime.',
+      });
+    } catch {
+      toast.error('Could not copy to clipboard');
+    }
+  };
+
+  const handleImportTheme = () => {
+    const raw = window.prompt('Paste an exported Atlas Theme JSON:');
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed.theme && ['light', 'dark', 'system'].includes(parsed.theme)) {
+        setTheme(parsed.theme);
+      }
+      if (parsed.appearance && typeof parsed.appearance === 'object') {
+        updateAppearance(parsed.appearance);
+        if (parsed.appearance.customAccentHex) {
+          setHexDraft(parsed.appearance.customAccentHex);
+        }
+      }
+      toast.success('Imported custom theme');
+    } catch {
+      toast.error('Invalid theme JSON', { description: 'Make sure you pasted a valid exported JSON object.' });
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -60,22 +103,45 @@ export function AppearanceStudio() {
                 Apply a complete cohesive theme in one click, or customize every detail below. Changes apply live and save automatically.
               </CardDescription>
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 text-xs gap-1.5"
-              onClick={() => {
-                resetAppearance();
-                toast.success('Reset to Atlas Observatory default');
-              }}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset Default
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs gap-1.5"
+                onClick={handleExportTheme}
+                title="Copy current theme JSON"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs gap-1.5"
+                onClick={handleImportTheme}
+                title="Import theme JSON"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs gap-1.5"
+                onClick={() => {
+                  resetAppearance();
+                  setHexDraft('#2563EB');
+                  toast.success('Reset to Atlas Observatory default');
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset
+              </Button>
+            </div>
           </div>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5">
             {CURATED_THEME_PRESETS.map((preset) => {
               const isSelected =
                 theme === preset.theme &&
@@ -196,8 +262,8 @@ export function AppearanceStudio() {
             </div>
           </div>
 
-          {/* Accent Colors */}
-          <div className="space-y-2">
+          {/* Accent Colors + Custom Hex Picker */}
+          <div className="space-y-2.5">
             <Label className="text-xs text-muted-foreground uppercase tracking-wider">Accent Color</Label>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {ACCENT_OPTIONS.map((acc) => {
@@ -232,6 +298,74 @@ export function AppearanceStudio() {
                   </button>
                 );
               })}
+            </div>
+
+            {/* Custom Brand Hex Picker */}
+            <div
+              className={cn(
+                'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-all',
+                appearance.accent === 'custom'
+                  ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/25'
+                  : 'border-border/75 bg-card'
+              )}
+            >
+              <div className="flex items-center gap-2.5">
+                <Pipette className="h-4 w-4 text-primary shrink-0" />
+                <div>
+                  <div className="text-xs font-semibold">Custom Brand Accent</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Pick any hex color — contrast &amp; selection shades adapt automatically.
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="relative flex h-8 w-8 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-border shadow-sm">
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(hexDraft) ? hexDraft : '#2563EB'}
+                    onChange={(e) => {
+                      const val = e.target.value.toUpperCase();
+                      setHexDraft(val);
+                      updateAppearance({ accent: 'custom', customAccentHex: val });
+                    }}
+                    className="absolute inset-0 h-12 w-12 -translate-x-2 -translate-y-2 cursor-pointer opacity-0"
+                    aria-label="Choose custom accent color"
+                  />
+                  <span
+                    className="h-full w-full"
+                    style={{
+                      backgroundColor: /^#[0-9a-fA-F]{6}$/.test(hexDraft) ? hexDraft : '#2563EB',
+                    }}
+                  />
+                </label>
+                <input
+                  type="text"
+                  value={hexDraft}
+                  maxLength={7}
+                  onChange={(e) => {
+                    const raw = e.target.value.toUpperCase();
+                    setHexDraft(raw);
+                    if (/^#[0-9A-F]{6}$/.test(raw)) {
+                      updateAppearance({ accent: 'custom', customAccentHex: raw });
+                    }
+                  }}
+                  placeholder="#2563EB"
+                  className="h-8 w-24 rounded-lg border border-border bg-background px-2 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={appearance.accent === 'custom' ? 'default' : 'outline'}
+                  className="h-8 text-xs"
+                  onClick={() => {
+                    if (/^#[0-9A-F]{6}$/i.test(hexDraft)) {
+                      updateAppearance({ accent: 'custom', customAccentHex: hexDraft.toUpperCase() });
+                    }
+                  }}
+                >
+                  {appearance.accent === 'custom' ? 'Active' : 'Use'}
+                </Button>
+              </div>
             </div>
           </div>
         </CardContent>
@@ -452,16 +586,141 @@ export function AppearanceStudio() {
         </CardContent>
       </Card>
 
-      {/* 5. Workspace Layout & Visual Effects */}
+      {/* 5. Chat Style, Canvas Backdrop & Card Surface */}
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-sm flex items-center gap-2">
-            <Layout className="h-4 w-4 text-primary" />
-            Chat Workspace &amp; Visual Effects
+            <MessageSquare className="h-4 w-4 text-primary" />
+            Chat Bubbles, Canvas &amp; Card Surfaces
           </CardTitle>
           <CardDescription className="text-xs">
-            Fine-tune reading width, message density, ambient lighting, and motion.
+            Tailor how chat messages, workspace backgrounds, and cards feel.
           </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Chat Bubble Style */}
+          <div className="space-y-2">
+            <Label className="text-xs text-muted-foreground uppercase tracking-wider">Chat Message Style</Label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {(
+                [
+                  ['filled', 'Solid Accent', 'Bold accent user bubble + bordered assistant card'],
+                  ['tinted', 'Soft Tinted', 'Translucent accent user bubble, calm contrast'],
+                  ['minimal', 'Clean Editorial', 'Borderless prose replies + sleek muted prompt'],
+                  ['outlined', 'Crisp Hairline', 'Precision outlined bubbles with accent edge'],
+                ] as Array<[BubbleStyleId, string, string]>
+              ).map(([id, label, desc]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => updateAppearance({ bubbleStyle: id })}
+                  className={cn(
+                    'flex flex-col gap-1 rounded-xl border p-3 text-left transition-all',
+                    appearance.bubbleStyle === id
+                      ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/25'
+                      : 'border-border/75 bg-card hover:border-primary/35'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-semibold">{label}</span>
+                    {appearance.bubbleStyle === id && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
+                  </div>
+                  <span className="text-[10.5px] text-muted-foreground leading-snug">{desc}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Chat Canvas Backdrop */}
+            <div className="space-y-2">
+              <Label className="text-xs text-muted-foreground uppercase tracking-wider">Chat Canvas Pattern</Label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ['clean', 'Clean Solid'],
+                    ['dots', 'Dot Matrix'],
+                    ['contours', 'Topographic'],
+                    ['aurora', 'Soft Wash'],
+                  ] as Array<[ChatBackdropId, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => updateAppearance({ chatBackdrop: id })}
+                    className={cn(
+                      'flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium transition-all',
+                      appearance.chatBackdrop === id
+                        ? 'border-primary bg-primary/10 text-primary'
+                        : 'border-border/75 bg-card text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    <span>{label}</span>
+                    {appearance.chatBackdrop === id && <Check className="h-3.5 w-3.5" />}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Card Surface Finish */}
+            <div className="space-y-2">
+              <Label className="text-xs text-muted-foreground uppercase tracking-wider">Card Surface Finish</Label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['bordered', 'Bordered'],
+                    ['elevated', 'Elevated'],
+                    ['flat', 'Minimal Flat'],
+                  ] as Array<[CardStyleId, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => updateAppearance({ cardStyle: id })}
+                    className={cn(
+                      'rounded-xl border py-2 px-2 text-xs font-medium transition-all',
+                      appearance.cardStyle === id
+                        ? 'border-primary bg-primary/10 text-primary'
+                        : 'border-border/75 bg-card text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 6. Workspace Layout, Notifications & Visual Effects */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm flex items-center gap-2">
+                <Layout className="h-4 w-4 text-primary" />
+                Workspace Layout, Toasts &amp; Visual Effects
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Fine-tune reading width, density, notification placement, contrast, and motion.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs gap-1.5"
+              onClick={() =>
+                toast.success('Toast preview', {
+                  description: `Showing at "${appearance.toastPosition}" position using your active accent.`,
+                })
+              }
+            >
+              <Bell className="h-3.5 w-3.5 text-primary" />
+              Preview Toast
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -523,13 +782,48 @@ export function AppearanceStudio() {
             </div>
           </div>
 
+          {/* Toast Placement */}
+          <div className="space-y-2">
+            <Label className="text-xs text-muted-foreground uppercase tracking-wider">Notification Toast Placement</Label>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+              {(
+                [
+                  ['auto', 'Smart Auto'],
+                  ['bottom-right', 'Bottom Right'],
+                  ['top-right', 'Top Right'],
+                  ['bottom-center', 'Bottom Center'],
+                  ['top-center', 'Top Center'],
+                ] as Array<[ToastPositionId, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => updateAppearance({ toastPosition: id })}
+                  className={cn(
+                    'rounded-xl border py-2 px-2 text-xs font-medium transition-all',
+                    appearance.toastPosition === id
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border/75 bg-card text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="divide-y rounded-xl border bg-card px-3.5">
             {(
               [
                 [
+                  'highContrast',
+                  'High-Contrast Borders & Text',
+                  'Strengthen borders and secondary text contrast for crisp readability',
+                ],
+                [
                   'ambientGlow',
                   'Ambient Hero Glow',
-                  'Subtle celestial radial glow behind the Chat greeting & Login screen',
+                  'Subtle radial glow behind the Chat greeting & Login screen',
                 ],
                 [
                   'glassBlur',
@@ -568,7 +862,7 @@ export function AppearanceStudio() {
               Saved locally to your browser — your personal theme never affects other users.
             </span>
             <Badge variant="outline" className="font-mono text-[10px]">
-              {theme} · {appearance.surface} · {appearance.accent} · {appearance.fontPreset}
+              {theme} · {appearance.surface} · {appearance.accent === 'custom' ? appearance.customAccentHex : appearance.accent} · {appearance.bubbleStyle}
             </Badge>
           </div>
         </CardContent>
